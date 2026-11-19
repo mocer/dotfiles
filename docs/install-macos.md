@@ -151,6 +151,7 @@ When it ends, open a new terminal, go to `<clone>` and run `just doctor`: every 
 1. In Zed, open the Agent Panel, start a new Claude Agent thread and send a short message. An answer means the credential helper, Bedrock and the inference profile ARNs work together.
 2. Optional: pick a Bedrock model in the Agent Panel to test Zed's native Bedrock provider, which uses the same AWS profile.
 3. If you also run Claude Code in a terminal, `/status` shows the resolved region.
+4. In a new Claude Agent thread ask which skills and instructions it sees. It must name `nushell` and `nushell-local`; if it does not, run `just doctor`.
 
 If the thread cannot authenticate, see the `poste` entries of the troubleshooting section.
 

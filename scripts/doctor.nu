@@ -52,6 +52,23 @@ def main [--skip-activation] {
 
     $results = ($results | append (check ($nu.home-dir | path join ".config" "git" "ignore" | path exists) "global Git ignore"))
 
+    # Agent toolkit: only machines of profile poste have ~/.claude/CLAUDE.md.
+    let claude = ($nu.home-dir | path join ".claude")
+    if ($claude | path join "CLAUDE.md" | path exists) {
+        let skills = ($claude | path join "skills")
+        let deprecations = ($skills | path join "nushell-local" "deprecations.md")
+        $results = ($results | append (check ($skills | path join "nushell" "SKILL.md" | path exists) "agent skill nushell" "chezmoi apply"))
+        $results = ($results | append (check ($deprecations | path exists) "agent skill nushell-local (deprecations.md)" "chezmoi apply"))
+
+        # A stale list is a warning: it only says what was reviewed, not that it is wrong.
+        if ($deprecations | path exists) {
+            let listed = (open --raw $deprecations | lines | where {|l| $l =~ '^Nushell \d+\.\d+\.\d+' } | get -o 0 | default "" | parse --regex '(\d+\.\d+\.\d+)' | get -o 0.capture0 | default "unknown")
+            if $listed != $pinned {
+                $results = ($results | append {ok: true, warn: true, label: $"deprecations.md is for Nushell ($listed), pinned is ($pinned): review deprecations.md for the new version", hint: ""})
+            }
+        }
+    }
+
     for r in $results {
         if ($r.warn? | default false) {
             print $"warn  ($r.label)"

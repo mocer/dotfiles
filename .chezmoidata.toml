@@ -16,3 +16,8 @@ ghr_root = "~/Repos"
 # mobile development.
 # profiles = ["poste", "mobile"]
 profiles = []
+
+# Nushell MCP server for the agent in Zed (profile "poste" only). Off by default:
+# a machine turns it on with nushell_mcp = true under [data] in its local
+# ~/.config/chezmoi/chezmoi.toml.
+nushell_mcp = false

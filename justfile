@@ -26,3 +26,7 @@ upgrade:
 # Move Nushell to <version>; restores the previous version if any check fails.
 upgrade-nu version:
     nu scripts/upgrade-nu.nu {{version}}
+
+# Write a Markdown report of `nu --ide-check` diagnostics (scripts and rendered config, or the given paths).
+nu-lint *paths:
+    nu scripts/nu-lint.nu {{paths}}

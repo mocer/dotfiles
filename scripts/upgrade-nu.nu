@@ -8,11 +8,10 @@
 
 use std/util "path add"
 use mise-guard.nu check-mise-config
+use nu-check.nu [ide-check render-config]
 
 const NU_TOOL = "aqua:nushell/nushell"
 const SCRIPTS = path self | path dirname
-# Files rendered by chezmoi into the Nushell config directory.
-const CONFIG_FILES = ["env.nu" "config.nu" "lsp.nu" "autoload/functions.nu"]
 
 def main [version: string] {
     if ($version !~ '^\d+\.\d+\.\d+$') {
@@ -63,7 +62,7 @@ def install-and-check [version: string] {
 
     print "==> Checking repository scripts"
     for file in (glob ($SCRIPTS | path join "*.nu")) {
-        ide-check $new_nu $file
+        fail-on-diagnostics $new_nu $file
     }
 
     print "==> Checking the rendered Nushell configuration"
@@ -71,10 +70,8 @@ def install-and-check [version: string] {
     let tmp = ($nu.temp-dir | path join $"upgrade-nu-(random uuid)")
     mkdir $tmp
     try {
-        for name in $CONFIG_FILES {
-            let rendered = ($tmp | path join ($name | path basename))
-            ^chezmoi cat ($config_dir | path join $name) | save -f $rendered
-            ide-check $new_nu $rendered
+        for entry in (render-config $config_dir $tmp) {
+            fail-on-diagnostics $new_nu $entry.file
         }
     } catch {|err|
         rm -rf $tmp
@@ -88,14 +85,8 @@ def install-and-check [version: string] {
 }
 
 # Fail when `nu --ide-check` reports a diagnostic (hints are not errors).
-def ide-check [nu_exe: string, file: path] {
-    let out = (^$nu_exe --ide-check 100 $file | complete)
-    let diagnostics = (
-        $out.stdout | lines
-        | where {|line| $line | str starts-with "{" }
-        | each {|line| $line | from json }
-        | where {|entry| ($entry.type? | default "") == "diagnostic" }
-    )
+def fail-on-diagnostics [nu_exe: string, file: path] {
+    let diagnostics = (ide-check $nu_exe $file)
     if ($diagnostics | is-not-empty) {
         error make {msg: $"($file): ($diagnostics | length) diagnostic\(s\), first: ($diagnostics | first | to nuon)"}
     }

@@ -6,6 +6,11 @@
 #
 # Fish completion files are no longer needed for these commands: argument
 # types in the signatures (directory, string) give native completion.
+#
+# Agent-safe commands (repo-dump) live in modules/agent-tools.nu, so the agent
+# can load them without this file; they are re-exported here for the shell.
+
+use ../modules/agent-tools.nu *
 
 # Pick a file with fd + skim. Returns "" when the selection is cancelled.
 def sk-pick-file [root: directory] {
@@ -56,52 +61,6 @@ def --env repo [...query: string] {
     } catch { "" }
     # Plain cd: zoxide's PWD hook still records the visit.
     if ($selected | is-not-empty) { cd $selected }
-}
-
-# True when the file looks binary: a NUL byte in the first 8 KiB (same heuristic as Git).
-def is-binary [file: path] {
-    (open --raw $file | into binary | first 8192 | bytes index-of 0x[00]) != -1
-}
-
-# Dump the textual files of the current repository into one file in the temp
-# directory. Prints the location on stderr and returns the path.
-def repo-dump [] {
-    let stamp = (date now | format date "%Y%m%d-%H%M%S")
-    let out = ($nu.temp-dir | path join $"($env.PWD | path basename)-($stamp).txt")
-    let excludes = [
-        ".git" ".jj" "node_modules" "target" "dist" "build"
-        ".direnv" ".mise" ".cache" ".next" "coverage"
-    ]
-
-    let tree = if (which eza | is-not-empty) {
-        ^eza --tree --git-ignore --level=5 | complete | get stdout
-    } else {
-        glob "**/*" --depth 5 | path relative-to $env.PWD | str join "\n"
-    }
-
-    let files = (
-        ^fd --type file --hidden ...($excludes | each {|e| ["--exclude" $e] } | flatten) .
-        | lines
-        | where {|f| not (is-binary $f) }
-    )
-
-    let sections = ($files | each {|f|
-        let body = if (which bat | is-not-empty) {
-            ^bat --plain --color=never --paging=never $f
-        } else {
-            open --raw $f | decode utf-8
-        }
-        $"\n\n===== FILE: ($f) =====\n($body)\n===== END FILE: ($f) ====="
-    })
-
-    [
-        "===== REPOSITORY =====" $env.PWD ""
-        "===== TREE =====" $tree ""
-        "===== FILES =====" ...$sections
-    ] | str join "\n" | save -f $out
-
-    print -e $"Dump done: ($out)"
-    $out
 }
 
 # Run the dotfiles upgrade workflow (the `upgrade` recipe of the dotfiles justfile).

@@ -8,6 +8,9 @@
   Profile "poste" enables: GitHub Enterprise Copilot, Claude Agent (ACP) and the
   native Bedrock provider. Bedrock blocks are rendered only when all ARNs exist.
 
+  With nushell_mcp (.chezmoidata.toml) the agent also gets a Nushell MCP server
+  (context_servers: stdio, command/args/env at the top level of the entry).
+
   Zed rewrites this file when settings are changed from the UI: run
   `chezmoi diff` and bring the changes back into this template.
 */ -}}
@@ -36,6 +39,16 @@
 {{- if $poste }}
   "copilot": {
     "enterprise_uri": "https://posteitaliane.ghe.com",
+  },
+{{- end }}
+{{- if and $poste .nushell_mcp }}
+  // Nushell MCP server (stdio). mcp.nu keeps config.nu out: stdout is the channel.
+  "context_servers": {
+    "nushell": {
+      "command": {{ $nuPaths.nu | toJson }},
+      "args": ["--config", {{ $nuPaths.mcp | toJson }}, "--mcp"],
+      "env": {},
+    },
   },
 {{- end }}
   "terminal": {

@@ -9,6 +9,11 @@
   ~/claude-code-with-bedrock/config.json (deployed by chezmoi from
   claude-code-with-bedrock/encrypted_config.json.age).
 
+  permissions: state-changing commands ask first, secrets are unreadable.
+  Rule syntax: a trailing " *" also matches the bare command, but not a longer
+  word (`just upgrade *` does not cover `just upgrade-nu`), and rules match the
+  command text only (`git -C . push` is not caught): a prompt, not a sandbox.
+
   Rendered only when all ARNs exist (see .chezmoiignore). Every string goes
   through toJson so Windows paths and special characters are escaped correctly.
 */ -}}
@@ -29,6 +34,25 @@
     "ANTHROPIC_DEFAULT_OPUS_MODEL": {{ $b.opus_arn | toJson }},
     "ANTHROPIC_DEFAULT_SONNET_MODEL": {{ $b.sonnet_arn | toJson }},
     "ANTHROPIC_DEFAULT_HAIKU_MODEL": {{ $b.haiku_arn | toJson }}
+  },
+  "permissions": {
+    "ask": [
+      {{ "Bash(just upgrade *)" | toJson }},
+      {{ "Bash(just upgrade-nu *)" | toJson }},
+      {{ "Bash(*scripts/bootstrap-*)" | toJson }},
+      {{ "Bash(chezmoi apply *)" | toJson }},
+      {{ "Bash(chezmoi re-add *)" | toJson }},
+      {{ "Bash(oc apply *)" | toJson }},
+      {{ "Bash(oc delete *)" | toJson }},
+      {{ "Bash(oc rollout *)" | toJson }},
+      {{ "Bash(git push *)" | toJson }},
+      {{ "Bash(jj git push *)" | toJson }},
+      {{ "mcp__nushell__evaluate" | toJson }}
+    ],
+    "deny": [
+      {{ "Read(~/.config/chezmoi/key.txt)" | toJson }},
+      {{ "Read(~/claude-code-with-bedrock/**)" | toJson }}
+    ]
   },
   "awsAuthRefresh": {{ printf "%s --profile %s" ($cp | quote) $b.profile | toJson }},
   "includeCoAuthoredBy": false
