@@ -94,6 +94,8 @@ def --wrapped main [
     mkdir ($env_vars.TMPDIR | path join "nu-mcp")
     load-env $env_vars
 
+    stop-foreign-sccache $cwd $env_vars.SCCACHE_SERVER_PORT
+
     # Fail closed: when the credentials cannot be refreshed, nothing starts.
     # A profile may also be given as a file path: its name is the file stem.
     if ($profile | path parse | get stem) == "dev-frontier" {
@@ -132,6 +134,51 @@ def agent-env [home: string]: nothing -> record {
         SCCACHE_IDLE_TIMEOUT: "600"
         SCCACHE_CACHE_SIZE: "10G"
     }
+}
+
+# A sccache server outlives its session (idle timeout) and keeps the sandbox of
+# the project that started it: a session in another project would reach it
+# through the same port and its compilations would fail (the server cannot read
+# the new sources). A server whose working directory is not inside this project
+# is stopped, here, outside the sandbox; its cache is on disk and the next
+# compilation starts a new one. Servers of the same project are left alone, they
+# are shared by that project's agents and tool servers. Two projects open at the
+# same time are not supported: the second one stops the server of the first.
+# Needs lsof (macOS, Linux); without it nothing is done.
+def stop-foreign-sccache [project: string, port: string]: nothing -> nothing {
+    if (which lsof | is-empty) or (which sccache | is-empty) { return }
+    let listening = {||
+        do { ^lsof -nP $"-iTCP:($port)" -sTCP:LISTEN -Fp } | complete
+        | get stdout | lines | where {|l| $l =~ '^p\d+$' } | each {|l| $l | str substring 1.. }
+    }
+    for pid in (do $listening) {
+        let comm = (try { do { ^ps -o comm= -p $pid } | complete | get stdout | str trim } catch { "" })
+        if not ($comm | str ends-with "sccache") {
+            print -e $"agent-run.nu: port ($port) is used by '($comm)', which is not sccache (or ps failed): nothing stopped"
+            continue
+        }
+        let cwd = (
+            try { do { ^lsof -nP -a -p $pid -d cwd -Fn } | complete | get stdout } catch { "" }
+            | lines | where {|l| $l starts-with "n" } | get -o 0 | default "n" | str substring 1..
+        )
+        if ($cwd | is-not-empty) and (path-inside $cwd $project) { continue }
+        with-env {SCCACHE_SERVER_PORT: $port} { do { ^sccache --stop-server } | complete | ignore }
+        # The port is free again before the sandbox starts, or the warning says so.
+        mut tries = 0
+        while ($tries < 10) and (do $listening | is-not-empty) { sleep 500ms; $tries += 1 }
+        if (do $listening | is-not-empty) {
+            print -e $"agent-run.nu: the sccache server of (if ($cwd | is-empty) { '?' } else { $cwd }) still listens on ($port): stop it \(sccache --stop-server with SCCACHE_SERVER_PORT=($port)\)"
+        } else {
+            print -e $"agent-run.nu: stopped the sccache server of (if ($cwd | is-empty) { 'an unknown project' } else { $cwd }) on port ($port): it belongs to another project"
+        }
+    }
+}
+
+# Is <dir> the project directory or below it?
+def path-inside [dir: string, project: string]: nothing -> bool {
+    let d = ($dir | path expand | path split)
+    let p = ($project | path expand | path split)
+    ($d | length) >= ($p | length) and ($d | first ($p | length)) == $p
 }
 
 # Run the credential_process of an AWS profile here, outside the sandbox, and put

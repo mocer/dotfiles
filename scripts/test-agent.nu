@@ -178,6 +178,18 @@ def cases []: nothing -> list<record> {
             expect ($text =~ '(?s)load-env \$env_vars.*exec nono run') "the environment is not set before nono starts"
             expect (($text | split row 'SCCACHE_CACHE_SIZE' | length) == 3) "SCCACHE_CACHE_SIZE must be set in agent-env only (once, plus its comment)"
         }}
+        {name: "sccache: a server is of the project when its directory is the project or below it", run: {|ctx|
+            let inside = {|dir, project| nu --no-config-file -c $"source '($LAUNCHER)'; path-inside '($dir)' '($project)' | to json" | from json }
+            expect (do $inside "/r/h/o/p" "/r/h/o/p") "same directory is not inside"
+            expect (do $inside "/r/h/o/p/crates/x" "/r/h/o/p") "subdirectory is not inside"
+            expect (not (do $inside "/r/h/o/p2" "/r/h/o/p")) "a sibling with the same prefix is inside"
+            expect (not (do $inside "/r/h/o/q" "/r/h/o/p")) "another project is inside"
+            expect (not (do $inside "/r/h/o" "/r/h/o/p")) "a parent is inside"
+        }}
+        {name: "sccache: the launcher stops a foreign server before nono starts", run: {|ctx|
+            let text = (open --raw $LAUNCHER)
+            expect ($text =~ '(?s)stop-foreign-sccache \$cwd.*exec nono run') "not called before nono starts"
+        }}
         {name: "sccache: interactive cache is separate and unchanged (50G default, 4226 never mentioned by the agent)", run: {|ctx|
             let cargo = (open --raw ($ROOT | path join "dot_cargo" "config.toml.tmpl"))
             expect ($cargo =~ 'SCCACHE_DIR = .*"\.cache" "sccache" \|') "interactive SCCACHE_DIR changed"

@@ -347,6 +347,18 @@ also sets, before `exec`:
   session** (it starts the server inside the sandbox; never run it from a normal
   terminal with these variables). An existing cache larger than 10G is not
   deleted by the setting: sccache trims it as new entries come in.
+- **Another project after closing Zed.** The sccache server outlives its session
+  and keeps the sandbox (the working directory grant) of the project that started
+  it. A session in another project would reach it through the same port 4227 and
+  fail to read its own sources. The launcher therefore looks, outside the sandbox
+  and before starting nono, at who listens on 4227 (`lsof`): an sccache server
+  whose working directory is not inside the new project is stopped with
+  `sccache --stop-server` (the cache is on disk), and a server of the same project
+  is left alone. Two projects open at the same time are still not supported: the
+  second stops the server of the first. Everything else the agents share
+  (`~/.cache/agent-tmp`, `~/.cache/cargo-target-agent`) is directories, not
+  processes: a build of the old project may still hold the Cargo lock on the
+  target directory until it ends.
 
 **Nested start.** nono cannot run inside a nono sandbox. When the launcher is
 started from inside one (the agent starts Zed's context servers), it execs the
