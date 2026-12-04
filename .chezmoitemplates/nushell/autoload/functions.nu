@@ -207,6 +207,9 @@ def chezmoi-exec-templates [source: string]: nothing -> list<string> {
     source-git $source ls-files -z
     | split row (char nul)
     | where {|f| $f | is-not-empty }
+    # Only what chezmoi renders: other files are copied as they are (a test may
+    # contain template text in a string).
+    | where {|f| $f =~ '(^|/)[^/]*\.tmpl$|^\.chezmoitemplates/|^\.chezmoiignore$|^\.chezmoiexternal\.' }
     | where {|f|
         let text = (try { open --raw ($source | path join $f) | decode utf-8 } catch { "" })
         ($text | str replace --all --regex $CHEZMOI_COMMENT "") =~ $CHEZMOI_EXEC_ACTION

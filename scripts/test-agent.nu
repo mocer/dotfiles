@@ -465,6 +465,12 @@ def cases []: nothing -> list<record> {
             expect (has-row $rows '^skipped: ~/.claude not compared: templates call functions') $"not skipped: ($rows)"
             expect (not (chezmoi-calls $ctx | any {|c| $c =~ '^(verify|status)' })) "chezmoi rendered it"
         }}
+        {name: "chezmoi: template text in a file chezmoi does not render is not a call", run: {|ctx|
+            put $ctx "scripts/t.nu" "let x = '{{ output \"id\" }}'\n"
+            commit $ctx "plain file"
+            mark $ctx
+            expect (not (has-row (audit $ctx) '^skipped')) "a plain file was treated as a template"
+        }}
         {name: "chezmoi: a comment that names a function is not a call", run: {|ctx|
             # The fixture template has `output` and `secret` in a text comment only.
             mark $ctx
