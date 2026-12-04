@@ -280,17 +280,17 @@ def audit-mark-reviewed []: nothing -> record {
 
     let mark = (audit-mark-prepare $source)
     let previous = (reviewed-baseline $source)
-    eprint $"Reviewed baseline now: ($previous.state)(if $previous.state == 'valid' { ' ' + $previous.commit })"
+    print -e $"Reviewed baseline now: ($previous.state)(if $previous.state == 'valid' { ' ' + $previous.commit })"
     if $previous.state == "valid" and $previous.commit != $mark.commit {
-        eprint "Commits you are about to approve:"
-        eprint (source-git $source log "--format=  %h %an %s" $"($previous.commit)..HEAD" | str trim --right)
+        print -e "Commits you are about to approve:"
+        print -e (source-git $source log "--format=  %h %an %s" $"($previous.commit)..HEAD" | str trim --right)
     }
-    eprint $"Mark ($mark.commit) as reviewed: ($mark.subject)"
+    print -e $"Mark ($mark.commit) as reviewed: ($mark.subject)"
     if (input "Did you review everything up to this commit? [y/N] " | str trim | str lowercase) not-in ["y" "yes"] {
         error make {msg: "agent-audit: nothing marked"}
     }
     let marker = (audit-mark-write $source $mark)
-    eprint $"agent-audit: marked ($mark.commit)\n  ($marker)"
+    print -e $"agent-audit: marked ($mark.commit)\n  ($marker)"
     {commit: $mark.commit, marker: $marker}
 }
 
