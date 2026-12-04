@@ -84,29 +84,15 @@ def --wrapped main [
         error make {msg: "agent-run.nu: nono not found on PATH (mise install)"}
     }
 
-    # Build artifacts of an agent are never reused by builds outside the sandbox
-    # (a planted object file or proc macro would run later with your privileges),
-    # so the agent has its own cache and target directory. The sccache server
-    # runs inside the sandbox on its own port, because rustc runs proc macros.
-    # One agent session at a time: the server may outlive it (idle timeout).
-    let cache = ($nu.home-dir | path join ".cache")
-    let sccache_dir = ($cache | path join "sccache-agent")
-    let target_dir = ($cache | path join "cargo-target-agent")
-    mkdir $sccache_dir $target_dir
-    # The sccache client and server talk through a Unix socket in the temp dir: a
-    # private TMPDIR keeps that grant away from the sockets of other applications
-    # (the shared one is under /var/folders). The profiles grant it, sockets included.
-    let tmp_dir = ($cache | path join "agent-tmp")
-    mkdir $tmp_dir
+    # The agent's build state (own sccache, target dir, TMPDIR, server port, size
+    # limit): see agent-env. The directories must exist before the sandbox starts.
+    let env_vars = (agent-env $nu.home-dir)
+    mkdir $env_vars.SCCACHE_DIR $env_vars.CARGO_TARGET_DIR $env_vars.TMPDIR
     # Empty config and data home of `nu --mcp` (--config-home, XDG_DATA_HOME in the
     # Zed settings): without it the server loads the interactive autoload. It must
     # exist and stay empty, or Nushell writes an env.nu into it.
-    mkdir ($tmp_dir | path join "nu-mcp")
-    $env.TMPDIR = $tmp_dir
-    $env.SCCACHE_DIR = $sccache_dir
-    $env.CARGO_TARGET_DIR = $target_dir
-    $env.SCCACHE_SERVER_PORT = "4227"
-    $env.SCCACHE_IDLE_TIMEOUT = "600"
+    mkdir ($env_vars.TMPDIR | path join "nu-mcp")
+    load-env $env_vars
 
     # Fail closed: when the credentials cannot be refreshed, nothing starts.
     # A profile may also be given as a file path: its name is the file stem.
@@ -115,6 +101,37 @@ def --wrapped main [
     }
 
     exec nono run --profile $profile --allow-cwd -- ...$command
+}
+
+# Build environment of every sandboxed agent, as a record (nothing is created or
+# started here, so a test can read it).
+#
+# Build artifacts of an agent are never reused by builds outside the sandbox (a
+# planted object file or proc macro would run later with your privileges), so the
+# agent has its own cache and target directory. The sccache server runs inside
+# the sandbox on its own port, because rustc runs proc macros. One agent session
+# at a time: the server may outlive it (idle timeout).
+#
+# SCCACHE_CACHE_SIZE caps the agent cache (the interactive one has the limit of
+# ~/.cargo/config.toml, sccache_cache_size). sccache reads it only when the
+# server starts: a server already running on the port keeps its old limit until
+# it exits. Cargo's [env] does not override a variable that is already set, so
+# the 50G of ~/.cargo/config.toml (read-only in the sandbox) never reaches the
+# agent's sccache.
+#
+# The sccache client and server talk through a Unix socket in the temp dir: a
+# private TMPDIR keeps that grant away from the sockets of other applications
+# (the shared one is under /var/folders). The profiles grant it, sockets included.
+def agent-env [home: string]: nothing -> record {
+    let cache = ($home | path join ".cache")
+    {
+        TMPDIR: ($cache | path join "agent-tmp")
+        SCCACHE_DIR: ($cache | path join "sccache-agent")
+        CARGO_TARGET_DIR: ($cache | path join "cargo-target-agent")
+        SCCACHE_SERVER_PORT: "4227"
+        SCCACHE_IDLE_TIMEOUT: "600"
+        SCCACHE_CACHE_SIZE: "10G"
+    }
 }
 
 # Run the credential_process of an AWS profile here, outside the sandbox, and put

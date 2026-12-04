@@ -34,3 +34,7 @@ upgrade-nu version:
 # Write a Markdown report of `nu --ide-check` diagnostics (scripts and rendered config, or the given paths).
 nu-lint *paths:
     nu scripts/nu-lint.nu {{paths}}
+
+# Regression tests of the agent launcher environment (sccache) and of agent-audit (reviewed baseline); temporary directories only (macOS, Linux).
+test-agent:
+    nu scripts/test-agent.nu

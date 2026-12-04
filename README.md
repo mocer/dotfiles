@@ -112,6 +112,7 @@ Maintenance recipes (run from the source directory, through Nushell):
 | `just nushell-init`       | regenerate the Nushell vendor autoload files            |
 | `just upgrade`            | upgrade mise, chezmoi, tools, Rust, and uv tools; on Windows also the winget applications, last; stops if `chezmoi status ~/.config/mise` is not empty |
 | `just upgrade-nu <ver>`   | move Nushell to `<ver>`; restores the old version if a check fails |
+| `just test-agent`         | regression tests of the agent launcher environment (sccache) and of `agent-audit` (reviewed baseline); temporary directories only (macOS, Linux) |
 | `just nu-lint [paths...]` | write a Markdown report of `nu --ide-check` diagnostics (scripts and rendered config, or the given files and directories); exit 1 on any error |
 
 Nushell is held at the version pinned in `config.toml`: `just upgrade` never
@@ -227,7 +228,7 @@ Load order: `env.nu` → `config.nu` → vendor autoload → `autoload/`.
 | `skdc`, `skcc`         | fuzzy-open a file from the chezmoi source / `~/.config`   |
 | `skrg <pattern>`       | ripgrep, pick a match, open it in Helix at that line      |
 | `system_upgrade`       | run `just upgrade` on the dotfiles                        |
-| `agent-audit`          | after an agent session, outside the sandbox: list what would run code with your privileges later (see [Agent sandbox](#agent-sandbox-macos-linux)) |
+| `agent-audit [--mark-reviewed]` | after an agent session, outside the sandbox: list what would run code with your privileges later; `--mark-reviewed` records the reviewed dotfiles commit (see [Agent sandbox](#agent-sandbox-macos-linux)) |
 
 Module `agent-tools.nu` (`use modules/agent-tools.nu *`):
 
@@ -325,13 +326,27 @@ boundary does not depend on which one started the agent. For every profile it
 also sets, before `exec`:
 
 - `SCCACHE_DIR=~/.cache/sccache-agent`, `CARGO_TARGET_DIR=~/.cache/cargo-target-agent`,
-  `SCCACHE_SERVER_PORT=4227`, `SCCACHE_IDLE_TIMEOUT=600`, and a private `TMPDIR`
-  (`~/.cache/agent-tmp`). Agent build artifacts are never reused by builds you run
-  outside the sandbox. sccache stays on: its server runs inside the sandbox
+  `SCCACHE_SERVER_PORT=4227`, `SCCACHE_IDLE_TIMEOUT=600`, `SCCACHE_CACHE_SIZE=10G`
+  and a private `TMPDIR` (`~/.cache/agent-tmp`); they are built by `agent-env` in
+  `agent-run.nu`, which `just test-agent` reads. Agent build artifacts are never
+  reused by builds you run outside the sandbox. sccache stays on: its server runs inside the sandbox
   (rustc runs proc macros) and announces itself to its client through a Unix
   socket in `TMPDIR`, which is why `TMPDIR` is private and the only place sockets
   are granted. One agent session at a time: the server may outlive the session
   (idle timeout). `~/.cache/sccache` and `~/.cargo/target` are not writable.
+- **Two caches, two limits.** The interactive shell (port 4226, `~/.cache/sccache`,
+  `~/.cargo/target`) keeps `sccache_cache_size` (default 50G, `[env]` of
+  `~/.cargo/config.toml`); the agent cache is capped at 10G, set only by the
+  launcher. Cargo's `[env]` never overrides a variable that is already set, so the
+  50G does not reach the agent. sccache reads its limit **when the server starts**:
+  a server already running on 4227 keeps its old limit until it exits (idle
+  timeout, 10 minutes after the last build). To apply 10G: end the agent session,
+  wait out the idle timeout, check that
+  `lsof -nP -iTCP:4227 -sTCP:LISTEN` prints nothing, start a new session, and
+  look for `Max cache size 10 GiB` in `sccache --show-stats` run **in that
+  session** (it starts the server inside the sandbox; never run it from a normal
+  terminal with these variables). An existing cache larger than 10G is not
+  deleted by the setting: sccache trims it as new entries come in.
 
 **Nested start.** nono cannot run inside a nono sandbox. When the launcher is
 started from inside one (the agent starts Zed's context servers), it execs the
@@ -389,6 +404,61 @@ ignored tool files (`.zed`, `.vscode`, `.envrc`, `mise.toml`, `justfile`,
 `~/.claude` when it differs from chezmoi. It never runs what it lists: `git
 status` gets `core.fsmonitor=false` and is skipped when the local config defines
 a `filter.*`.
+
+**Reviewed baseline (`agent-audit --mark-reviewed`).** The agent can commit in the
+dotfiles (it cannot push), so a clean tree does not say the commits are yours.
+`~/.claude` is compared with chezmoi only when the dotfiles source *is* a commit
+you reviewed, because `chezmoi verify` renders the templates. What counts as
+reviewed:
+
+- **With a baseline.** After you read the changes, run `agent-audit
+  --mark-reviewed` in the dotfiles repository, in your own terminal. It records
+  the full SHA of HEAD in `~/.local/state/agent-audit/<hash of the repository
+  path>.json` (version, path, root commits, SHA, time; no secrets), through a
+  temporary file and a rename. Later runs list every commit after the baseline
+  (`dotfiles-commit`) and compare `~/.claude` only when HEAD *is* the baseline.
+- **Why outside nono, and why that location.** The marker is your decision, so the
+  agent must not be able to write it. No profile grants `~/.local/state/agent-audit`
+  or a parent (`~/.local/bin` and `~/.local/state/mise` are read-only; checked with
+  `nono why --self --path ... --op write`); `~/.cache`, `~/.claude` and `~/.cargo`
+  are writable and are not used. The command refuses when `NONO_CAP_FILE` is set,
+  when the home directory cannot be listed, when stdin is not a terminal (it asks
+  for a `y`: a pipe or a script cannot answer), outside the chezmoi source, on a
+  detached HEAD, and when the work tree is not exactly HEAD. Never add a grant for
+  the state directory.
+- **What it guarantees.** One commit of one repository is what you reviewed. It
+  does not say the applied configuration equals it (an unapplied commit, or a
+  changed `~/.claude`, still shows as `claude-config`), nor that anything outside
+  the dotfiles (`~/.claude.json`, the shared Cargo caches) is safe.
+- **A tree is HEAD only if** `git status` against a throw-away index built from
+  HEAD is empty, untracked and ignored files included (chezmoi reads them; a
+  `.DS_Store` is ignored). The real index is not used: `assume-unchanged`,
+  `skip-worktree` or a restored mtime could hide an edit in it. Git runs with
+  `--no-replace-objects` (a `replace` ref would rewrite history), the work tree
+  forced to the source, and no fsmonitor. A local config with `filter.*`,
+  `include*`, `core.worktree` or `core.sparseCheckout` is reported and the tree is
+  not read.
+- **Invalid baseline.** A marker that is not valid JSON, has no full SHA, belongs
+  to another path or other root commits, points to a commit that is gone, or is
+  not an ancestor of HEAD gives a `dotfiles-baseline` row and `~/.claude` is not
+  compared. History is never trusted again on its own: after a rebase, an amend, a
+  reset or a switch to an unrelated branch, review and mark again. A branch that
+  contains the baseline is fine; its new commits are listed.
+- **No marker yet (or no upstream).** Without any marker, the old behaviour stays:
+  commits the upstream does not have are listed, and `~/.claude` is compared when
+  there are none. Without an upstream either, the row says so and `~/.claude` is
+  skipped, so a local branch needs a baseline. The upstream is only a fallback: an
+  agent can move the remote-tracking refs inside `.git`, so a valid baseline always
+  wins, and an invalid one never falls back to it.
+- **chezmoi rendering.** A reviewed commit is not enough if templates call
+  functions that run programs (`output`, the secret managers, ...): then
+  `~/.claude` is not compared and `--mark-reviewed` refuses (a tripwire over the
+  tracked files, comments removed; none today). `chezmoi verify` may also fetch
+  the pinned `.chezmoiexternal` archives; it does not run `.chezmoiscripts`.
+  Review commits with `git -C (chezmoi source-path) log -p <baseline>..HEAD`.
+  `just test-agent` runs the tests (temporary repositories and home; the real
+  marker is never touched). The confirmation prompt and the real marking need a
+  terminal outside nono and are tested by hand.
 
 **What the permission rules still do.** `~/.claude/settings.json` (`ask` and
 `deny`) is UX: it prompts before `chezmoi apply`, `git push`, and so on, and
