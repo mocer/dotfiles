@@ -14,6 +14,16 @@
   word (`just upgrade *` does not cover `just upgrade-nu`), and rules match the
   command text only (`git -C . push` is not caught): a prompt, not a sandbox.
 
+  mcp__nushell__evaluate: "allow" on macOS only. There the Nushell MCP server runs
+  inside the kernel sandbox (nono: dev-frontier for Claude, no access to home
+  secrets, network through the proxy allowlist), mcp.nu refuses to start outside
+  it, whichever client launched it, and the entry starts `nu --mcp` with an empty
+  config and data home, so only the agent-safe module is exposed (`nu --mcp` would
+  load the interactive autoload otherwise; `just check-mcp` verifies it). A prompt
+  per call would add friction without a boundary. Linux asks: its sandbox is not
+  verified yet. Windows asks: no sandbox. Keep this in step with mcp.nu and the
+  Zed entry.
+
   Rendered only when all ARNs exist (see .chezmoiignore). Every string goes
   through toJson so Windows paths and special characters are escaped correctly.
 */ -}}
@@ -36,7 +46,15 @@
     "ANTHROPIC_DEFAULT_HAIKU_MODEL": {{ $b.haiku_arn | toJson }}
   },
   "permissions": {
+{{- if eq .chezmoi.os "darwin" }}
+    "allow": [
+      {{ "mcp__nushell__evaluate" | toJson }}
+    ],
+{{- end }}
     "ask": [
+{{- if ne .chezmoi.os "darwin" }}
+      {{ "mcp__nushell__evaluate" | toJson }},
+{{- end }}
       {{ "Bash(just upgrade *)" | toJson }},
       {{ "Bash(just upgrade-nu *)" | toJson }},
       {{ "Bash(*scripts/bootstrap-*)" | toJson }},
@@ -46,8 +64,7 @@
       {{ "Bash(oc delete *)" | toJson }},
       {{ "Bash(oc rollout *)" | toJson }},
       {{ "Bash(git push *)" | toJson }},
-      {{ "Bash(jj git push *)" | toJson }},
-      {{ "mcp__nushell__evaluate" | toJson }}
+      {{ "Bash(jj git push *)" | toJson }}
     ],
     "deny": [
       {{ "Read(~/.config/chezmoi/key.txt)" | toJson }},

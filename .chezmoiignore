@@ -15,6 +15,10 @@ claude-code-with-bedrock
 {{ else if not $arns -}}
 .claude/settings.json
 {{ end -}}
+{{ if not $poste -}}
+.config/nono/profiles/dev-frontier.json
+.config/nono/aws-config
+{{ end -}}
 {{ if not (has "mobile" .profiles) -}}
 .config/mise/conf.d/mobile.toml
 {{ end -}}
@@ -42,6 +46,7 @@ AppData
 .config/helix
 .config/gh
 .config/mpv
+.config/nono
 {{ end -}}
 
 # Repository-only files

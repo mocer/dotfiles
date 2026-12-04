@@ -20,4 +20,8 @@ profiles = []
 # Nushell MCP server for the agent in Zed (profile "poste" only). Off by default:
 # a machine turns it on with nushell_mcp = true under [data] in its local
 # ~/.config/chezmoi/chezmoi.toml.
-nushell_mcp = true
+nushell_mcp = false
+
+# TCP port of the local LLM server (`mlxcel serve`, default 127.0.0.1:8080 in
+# 0.8.1). The only network destination the nono profile "dev-local" allows.
+local_llm_port = 8080

@@ -37,3 +37,9 @@
 - Machines: macOS (arm64), Windows 11 (amd64), Ubuntu. Say when a command is
   OS-specific. On Windows your shell tool is not Nushell: use `nu -c '...'`
   and watch the quoting.
+
+## Sandbox
+- You run inside a kernel sandbox (nono). A denial (file, network, socket) is
+  expected: report it and never work around it.
+- The Nushell MCP tool (`mcp__nushell__evaluate`) runs inside the same sandbox
+  and is the preferred way to explore structured data.

@@ -1,0 +1,24 @@
+{{- /*
+  nono profile "dev-tools": tool servers an agent starts (the Nushell MCP server).
+  Rendered on macOS and Linux. dev-base with the network blocked: a tool server
+  that can reach the internet would bypass the allowlist of dev-frontier, because
+  the agent can ask it to read anything it can read. A profile cannot lift an
+  inherited block, so the block lives here and not in dev-base.
+
+  Port 4227 is the exception for localhost (sccache server of the sandbox, set in
+  agent-run.nu). On macOS Seatbelt allows only `(remote tcp "localhost:PORT")`;
+  on Linux (Landlock 6.7+) a port rule matches the port on any destination.
+  Caveat: open_port is bidirectional, so the process may also listen on it.
+*/ -}}
+{
+  "extends": "dev-base",
+  "meta": {
+    "name": "dev-tools",
+    "version": "1",
+    "description": "dev-base, network blocked except localhost:4227 (sccache of the sandbox)"
+  },
+  "network": {
+    "block": true,
+    "open_port": [4227]
+  }
+}

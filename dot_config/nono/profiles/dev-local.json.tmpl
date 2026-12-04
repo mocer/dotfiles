@@ -1,0 +1,23 @@
+{{- /*
+  nono profile "dev-local": an agent that talks only to the local LLM server.
+  Rendered on macOS and Linux. Port: local_llm_port in .chezmoidata.toml.
+
+  `block` denies all outbound IP traffic; `open_port` is the exception for
+  localhost:<port>: the LLM server, and 4227 for the sccache server of the
+  sandbox (set in agent-run.nu). On macOS Seatbelt allows only
+  `(remote tcp "localhost:PORT")`; on Linux (Landlock) a port rule matches the
+  port on any destination, and needs Linux 6.7+ (ABI V4).
+  Caveat: open_port is bidirectional, so the agent may also listen on those ports.
+*/ -}}
+{
+  "extends": "dev-base",
+  "meta": {
+    "name": "dev-local",
+    "version": "1",
+    "description": "dev-base, network only to localhost:{{ .local_llm_port }} (local LLM server) and localhost:4227 (sccache)"
+  },
+  "network": {
+    "block": true,
+    "open_port": [{{ .local_llm_port }}, 4227]
+  }
+}

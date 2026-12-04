@@ -19,6 +19,10 @@ nushell-init:
 doctor:
     nu scripts/doctor.nu
 
+# Fail when the Nushell MCP server exposes more than the agent-safe module (macOS, Linux; run in a repository under the repositories root).
+check-mcp:
+    nu scripts/check-mcp.nu
+
 # Upgrade tools (Nushell is held), sync the bumped mise config back, refresh generated state.
 upgrade:
     nu scripts/upgrade.nu

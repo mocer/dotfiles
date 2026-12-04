@@ -171,6 +171,8 @@ When it ends, open a new terminal, go to `<clone>` and run `just doctor`: every 
 
 If the thread cannot authenticate, see the `poste` entries of the troubleshooting section.
 
+On Windows `claude-acp` is the only Claude entry and it runs without a sandbox: there is no nono here (WSL2 later), and without this entry profile `poste` would have no Claude. For the same reason `mcp__nushell__evaluate` asks before each call, and `mcp.nu` has no sandbox guard.
+
 ## After the apply
 
 **FiraCode Nerd Font.** Alacritty and Zed use it. Download `FiraCode.zip` from the [Nerd Fonts releases](https://github.com/ryanoasis/nerd-fonts/releases) and extract it. Select the `.ttf` files, right-click and choose **Install**. Restart Alacritty and Zed.

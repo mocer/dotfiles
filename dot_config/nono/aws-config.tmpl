@@ -1,0 +1,17 @@
+{{- /*
+  AWS config for the sandboxed Claude Code (nono profile dev-frontier), profile "poste".
+  Rendered on macOS and Linux to ~/.config/nono/aws-config; no secrets in it.
+
+  Why: ~/.claude/settings.json sets AWS_PROFILE and overrides the process
+  environment, and the AWS SDK then ignores static AWS_ACCESS_KEY_ID keys in
+  favour of that profile. The sandbox cannot read ~/.aws/config (credentials
+  stay out), so agent-run.nu points AWS_CONFIG_FILE here instead. The profile of
+  the same name has a credential_process that only prints the AWS_* variables
+  agent-run.nu passed in (credentials refreshed outside the sandbox), so nothing
+  secret is written to disk. After the credentials expire, start a new thread.
+
+  The profile name must match bedrock.profile (Zed/Claude settings).
+*/ -}}
+[profile {{ .bedrock.profile }}]
+region = {{ .bedrock.region }}
+credential_process = sh -c 'printf "{\"Version\":1,\"AccessKeyId\":\"%s\",\"SecretAccessKey\":\"%s\",\"SessionToken\":\"%s\",\"Expiration\":\"%s\"}" "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" "$AWS_SESSION_TOKEN" "$AWS_CREDENTIAL_EXPIRATION"'

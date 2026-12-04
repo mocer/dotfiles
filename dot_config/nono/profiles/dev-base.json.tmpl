@@ -1,0 +1,79 @@
+{{- /*
+  nono profile "dev-base": the common floor of every agent sandbox.
+  Rendered on macOS and Linux (Windows has no nono). Extended by dev-tools, dev-local and dev-frontier.
+  Validate with `nono profile validate dev-base`.
+
+  Read-only: the toolchains and the configuration they need, never secrets.
+  The mise trust state (~/.local/state/mise) is read-only on purpose: the agent
+  cannot `mise trust` a mise.toml it wrote itself.
+
+  Read-write, outside the repository:
+  - ~/.cache/sccache-agent and ~/.cache/cargo-target-agent: the agent's own sccache
+    cache and Cargo target dir. agent-run.nu points SCCACHE_DIR and
+    CARGO_TARGET_DIR at them, so agent build artifacts are never reused by builds
+    you run outside the sandbox (a planted object file or proc macro would run
+    later with your privileges). The sccache server runs inside the sandbox
+    (rustc runs proc macros) on its own port, 4227, set in agent-run.nu; one
+    agent session at a time. The profiles that block the network open that port.
+    ~/.cache/sccache and ~/.cargo/target are not granted.
+  - ~/.cache/agent-tmp is the TMPDIR of the sandbox (agent-run.nu) and the only place
+    where Unix sockets may be created or connected (unix_socket_subtree_bind): the
+    sccache server announces itself to its client through one, and the profiles that
+    block the network would otherwise deny it.
+  - ~/.cargo/registry and ~/.cargo/git hold downloaded sources, and the mise
+    cache is ~/.cache/mise (Linux) or ~/Library/Caches/mise (macOS). These are
+    shared with your own builds: whatever the agent writes there is used later
+    with your privileges (agent-audit cannot see it).
+  The repository itself is read-write through workdir (`--allow-cwd`).
+
+  The macOS ssh-agent socket (/var/run/com.apple.launchd.<random>/Listeners, where
+  KeePassXC loads keys into it when unlocked) is reachable whenever outbound
+  network is allowed (locked, `ssh-add -l` exits 1: reachable, no keys), so it is
+  denied explicitly. Linux: sockets are not mediated by Landlock (TODO,
+  Linux phase).
+
+  The network is open here: dev-tools, dev-local and dev-frontier narrow it, and a profile
+  cannot lift an inherited block, so dev-base must not block it.
+
+  The path of the Nushell configuration directory differs per OS (nu-paths).
+*/ -}}
+{{- $nuPaths := includeTemplate "nu-paths" . | fromJson -}}
+{
+  "extends": "default",
+  "meta": {
+    "name": "dev-base",
+    "version": "1",
+    "description": "Repository read-write, toolchains read-only, no secrets"
+  },
+  "workdir": { "access": "readwrite" },
+  "filesystem": {
+    "read": [
+      "$HOME/.local/share/mise",
+      "$HOME/.config/mise",
+      "$HOME/.local/state/mise",
+      "$HOME/.local/bin",
+      "$HOME/.rustup",
+      "$HOME/.cargo/bin",
+      "$HOME/.config/git",
+      {{ dir $nuPaths.mcp | toJson }}
+    ],
+    "read_file": [
+      "$HOME/.cargo/config.toml",
+      "$HOME/.gitconfig"
+    ],
+    "allow": [
+      "$HOME/.cargo/registry",
+      "$HOME/.cargo/git",
+      "$HOME/.cache/sccache-agent",
+      "$HOME/.cache/cargo-target-agent",
+      "$HOME/.cache/mise",
+      { "path": "$HOME/Library/Caches/mise", "when": "macos" }
+    ],
+    "unix_socket_subtree_bind": [
+      "$HOME/.cache/agent-tmp"
+    ],
+    "deny": [
+      { "path": "/private/var/run/com.apple.launchd.*", "when": "macos" }
+    ]
+  }
+}
