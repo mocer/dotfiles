@@ -10,6 +10,9 @@
 $env.config.show_banner = false
 $env.config.buffer_editor = "hx"
 
+# disable local history persistence completely, becaus Atuin is used for history management instead.
+$env.config.history.max_size = 0
+
 # Terminal/tab title = current directory + running command.
 # Replaces fish_title and fish_tab_title.
 $env.config.shell_integration.osc2 = true

@@ -7,3 +7,18 @@ refreshPeriod = "168h"
 
 [{{ $dir | quote }}.pull]
 args = ["--ff-only"]
+
+{{ if has "poste" .profiles -}}
+# Nushell skill of the agent (nushell/nu_scripts, directory skills/nushell).
+# Pinned to a commit on purpose: a skill is instructions the agent follows, so
+# an update is reviewed by hand (read the diff, then bump the SHA) and must
+# match the pinned Nushell version. Refreshing it is never automatic.
+# stripComponents drops "nu_scripts-<sha>/skills/nushell/", so SKILL.md lands at
+# the root of the target; exact removes files deleted upstream.
+[".claude/skills/nushell"]
+type = "archive"
+url = "https://github.com/nushell/nu_scripts/archive/da6d0414663c0e4b3dd29e87346c01bb8f7aef07.tar.gz"
+stripComponents = 3
+include = ["*/skills/nushell/**"]
+exact = true
+{{ end -}}

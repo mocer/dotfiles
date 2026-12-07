@@ -27,6 +27,9 @@ tree works natively on **macOS, Linux, and Windows** (no WSL).
 - [What is managed](#what-is-managed)
 - [Tools](#tools)
 - [Nushell](#nushell)
+  - [Agent toolkit (profile `poste`)](#agent-toolkit-profile-poste)
+- [Agent sandbox (macOS, Linux)](#agent-sandbox-macos-linux)
+  - [Known limits](#known-limits)
 - [Daily workflow](#daily-workflow)
 - [Repository layout](#repository-layout)
 - [Secrets](#secrets)
@@ -59,11 +62,12 @@ machine with no profile gets the base configuration.
 
 | Profile  | Adds                                                                 |
 | -------- | -------------------------------------------------------------------- |
-| `poste`  | work tools (`conf.d/poste.toml`: `kcli`, OpenShift `oc`), AWS config and Claude Code on Amazon Bedrock, Bedrock and GitHub Enterprise Copilot in Zed, the encrypted `claude-code-with-bedrock` config |
+| `poste`  | work tools (`conf.d/poste.toml`: `kcli`, OpenShift `oc`), AWS config and Claude Code on Amazon Bedrock (Zed agent `Claude (nono)` on macOS and Linux, `claude-acp` on Windows), Bedrock and GitHub Enterprise Copilot in Zed, the encrypted `claude-code-with-bedrock` config, the agent instructions (`~/.claude/CLAUDE.md`), its permissions and its skills |
 | `mobile` | `conf.d/mobile.toml` (`cargo-ndk`, Java Temurin 21) and the Rust mobile targets (`rustup target add`) |
 
 The Bedrock files (`~/.claude/settings.json`, the Zed Bedrock blocks) render
-only when all three ARNs are set.
+only when all three ARNs are set. The agent instructions and skills need only
+the profile.
 
 Machine-local overrides go under `[data]` in `~/.config/chezmoi/chezmoi.toml`:
 
@@ -72,6 +76,8 @@ Machine-local overrides go under `[data]` in `~/.config/chezmoi/chezmoi.toml`:
 cargo_jobs = 8               # default: Cargo's own choice
 sccache_cache_size = "20G"   # default: 50G
 ghr_root = "~/Repos"         # default: ~/Repos
+nushell_mcp = true           # default: false; Nushell MCP server for the agent in Zed (profile poste)
+local_llm_port = 8080        # default: 8080; the only port the nono profile dev-local allows (mlxcel serve)
 ```
 
 ## Scripts and recipes
@@ -101,10 +107,13 @@ Maintenance recipes (run from the source directory, through Nushell):
 | Recipe                    | What it does                                            |
 | ------------------------- | ------------------------------------------------------- |
 | `just doctor`             | verify tools, links, and the pinned Nushell version     |
+| `just check-mcp`          | fail when the Nushell MCP server exposes more than the agent-safe module (macOS, Linux; run in a repository under the repositories root) |
 | `just refresh-links`      | refresh the stable `~/.local/bin` links                 |
 | `just nushell-init`       | regenerate the Nushell vendor autoload files            |
 | `just upgrade`            | upgrade mise, chezmoi, tools, Rust, and uv tools; on Windows also the winget applications, last; stops if `chezmoi status ~/.config/mise` is not empty |
 | `just upgrade-nu <ver>`   | move Nushell to `<ver>`; restores the old version if a check fails |
+| `just test-agent`         | regression tests of the agent launcher environment (sccache) and of `agent-audit` (reviewed baseline); temporary directories only (macOS, Linux) |
+| `just nu-lint [paths...]` | write a Markdown report of `nu --ide-check` diagnostics (scripts and rendered config, or the given files and directories); exit 1 on any error |
 
 Nushell is held at the version pinned in `config.toml`: `just upgrade` never
 bumps it, only `just upgrade-nu` does. From any directory, `system_upgrade`
@@ -124,7 +133,7 @@ them.
 
 Native applications (Alacritty, Zed, Cargo) do not see the environment
 activated by mise. They use stable links in `~/.local/bin` instead of
-versioned install paths: `nu`, `deno`, `sccache`. Symbolic links on macOS and
+versioned install paths: `nu`, `deno`, `sccache`, and on macOS and Linux `claude-agent-acp` (started by the agent launcher). Symbolic links on macOS and
 Linux, hard links (`.exe`) on Windows, refreshed after every install.
 
 ## What is managed
@@ -147,6 +156,9 @@ Same path on every OS:
 | File                         | Content                                                  |
 | ---------------------------- | -------------------------------------------------------- |
 | `~/.config/mise/`            | tool versions: `config.toml` and `conf.d/*.toml`         |
+| `~/.config/nono/profiles/`   | nono sandbox profiles `dev-base`, `dev-tools`, `dev-local`, `dev-frontier` (macOS, Linux; `dev-frontier` profile `poste` only) |
+| `~/.local/bin/agent-run.nu`  | launcher that runs an agent inside a nono profile        |
+| `~/.config/nono/aws-config`  | secret-free AWS config for the sandboxed Claude (macOS, Linux; profile `poste` only) |
 | `~/.cargo/config.toml`       | sccache wrapper (stable link), shared `target-dir`, optional `jobs`, `SCCACHE_*` env |
 | `~/.gitconfig`               | identity fallback, SSH commit signing, global ignore     |
 | `~/.config/git/ignore`       | global Git ignore (OS metadata, editor backups, local env files) |
@@ -155,6 +167,7 @@ Same path on every OS:
 | `~/.config/atuin/config.toml`| shell history                                            |
 | `~/.config/alacritty/themes` | [alacritty-theme] clone (chezmoi external, refreshed weekly) |
 | `~/.aws/config`, `~/.claude/settings.json` | profile `poste` only                       |
+| `~/.claude/CLAUDE.md`, `~/.claude/skills/` | profile `poste` only: agent instructions; skills `nushell` (external, pinned) and `nushell-local` |
 
 [ghr]: https://github.com/siketyan/ghr
 [alacritty-theme]: https://github.com/alacritty/alacritty-theme
@@ -178,6 +191,8 @@ source when no binary exists.
 | CLI utilities        | bat, eza, fd, ripgrep, sd, skim, bottom, jaq, yq, xh, ouch, rip2, tokei, hyperfine, grex, git-cliff, usql, usage |
 | Task runner          | just                                                            |
 | Secrets              | rage, sops                                                      |
+| Agent sandbox        | nono, claude-agent-acp (ACP adapter for Claude Code; macOS, Linux) |
+| Local models         | mlxcel (macOS only: Apple Silicon)                              |
 
 Rust itself (and `rust-analyzer`) comes from rustup, never from mise. On
 Windows, `just upgrade` also upgrades the applications installed with winget
@@ -197,7 +212,14 @@ Load order: `env.nu` → `config.nu` → vendor autoload → `autoload/`.
 - Vendor autoload (`$nu.data-dir/vendor/autoload`): starship, zoxide, atuin,
   carapace, then mise (`90-mise.nu`: `mise activate` must come after every other
   PATH change). Generated by `just nushell-init`, not at every start.
-- `autoload/functions.nu`: personal commands.
+- `autoload/functions.nu`: personal commands. It imports `modules/agent-tools.nu`.
+- `modules/agent-tools.nu`: agent-safe commands, shared with the interactive
+  shell. Only non-interactive, non-destructive commands that return data. The
+  agent does not get the interactive config: `nu -c` skips `config.nu` and both
+  autoload directories, so it loads the module explicitly. `nu --mcp` is
+  different: `--config` replaces `config.nu`, but it still loads the user and the
+  vendor autoload, which would expose `system_upgrade`, `agent-audit`, `repo` and
+  the shell hooks to the agent. The Zed entry therefore isolates it (below).
 
 | Command                | What it does                                              |
 | ---------------------- | --------------------------------------------------------- |
@@ -205,10 +227,293 @@ Load order: `env.nu` → `config.nu` → vendor autoload → `autoload/`.
 | `skh [dir]`, `skz [dir]` | fuzzy-pick a file and open it in Helix / Zed            |
 | `skdc`, `skcc`         | fuzzy-open a file from the chezmoi source / `~/.config`   |
 | `skrg <pattern>`       | ripgrep, pick a match, open it in Helix at that line      |
-| `repo-dump`            | dump the text files of the current repository into one file |
 | `system_upgrade`       | run `just upgrade` on the dotfiles                        |
+| `agent-audit [--mark-reviewed]` | after an agent session, outside the sandbox: list what would run code with your privileges later; `--mark-reviewed` records the reviewed dotfiles commit (see [Agent sandbox](#agent-sandbox-macos-linux)) |
+
+Module `agent-tools.nu` (`use modules/agent-tools.nu *`):
+
+| Command                | What it does                                              |
+| ---------------------- | --------------------------------------------------------- |
+| `repo-dump`            | dump the text files of the current repository into one file in the temp directory, return its path |
 
 `lsp.nu` is the Nushell language server entry point used by Helix and Zed.
+`mcp.nu` is the entry point of `nu --mcp`: PATH, no banner, the module, and
+nothing on stdout (it is the MCP channel). The entry also passes `--config-home`
+and sets `XDG_DATA_HOME`, both to the empty directory `~/.cache/agent-tmp/nu-mcp`
+(the launcher creates it; Nushell writes an `env.nu` into a missing one), so no
+autoload loads. Moving `XDG_DATA_HOME` also moves mise's data directory, so the
+entry sets `MISE_DATA_DIR=~/.local/share/mise` too; without it every mise shim
+(the launcher's `nono`, and `rg`, `just`, ... inside the server) fails: the server exposes `repo-dump`, `path add` and the std library
+only. `just check-mcp` speaks JSON-RPC to the real server (through the launcher)
+and fails on anything else, including stderr output of an autoload file and a
+mise shim tool (`just --version`) that does not run inside the server; `just
+doctor` runs it. The MCP server is off by default;
+`nushell_mcp = true` (profile `poste`) adds `context_servers.nushell` to the
+Zed settings. On macOS and Linux `mcp.nu` refuses to start outside a nono sandbox
+(`NONO_CAP_FILE` set and the home directory not listable, the launcher's own
+test): it prints one line to stderr and exits 1, nothing on stdout. Windows has no
+nono and no guard. Claude's permission for `mcp__nushell__evaluate`: allowed
+without a prompt on macOS (kernel boundary plus this guard), asked on Linux (the
+sandbox is not verified there yet) and on Windows (no sandbox).
+
+### Agent toolkit (profile `poste`)
+
+Zed runs Claude Code through ACP, which reads `~/.claude`. Which Zed agent entry
+you get depends on the OS:
+
+| OS            | Entry            | Runs                                                   |
+| ------------- | ---------------- | ------------------------------------------------------ |
+| macOS, Linux  | `Claude (nono)`  | the adapter inside nono, profile `dev-frontier`; no `claude-acp` entry (it would run unsandboxed) |
+| Windows       | `claude-acp`     | the registry adapter, no sandbox (there is no nono)    |
+
+
+- `CLAUDE.md`: toolkit, rules and boundaries (what it never runs unasked).
+- `settings.json`: besides Bedrock, `permissions`: state-changing commands
+  (`just upgrade`, `chezmoi apply`, `oc apply`, `git push`, …) ask first, and the
+  age key and the company helper directory are unreadable. Bash rules match the
+  command text: they are a prompt, not a sandbox. The exception is
+  `mcp__nushell__evaluate`: allowed on macOS (it runs inside the sandbox, and
+  `mcp.nu` never starts outside it), asked on Linux and Windows.
+- `CLAUDE.md` also has a short section telling the agent it runs in a kernel
+  sandbox: a denial is expected and reported, never worked around, and the
+  Nushell MCP tool is the preferred way to explore structured data.
+- `skills/nushell`: the community skill from `nushell/nu_scripts`, a chezmoi
+  external pinned to a commit. A skill is instructions the agent follows, so
+  update it by hand: read the diff, then bump the SHA in
+  `.chezmoiexternal.toml.tmpl`, and check it still fits the pinned Nushell.
+- `skills/nushell-local`: personal rules and `deprecations.md`, the curated
+  deprecation list of the pinned Nushell. `nu --ide-check` does not report
+  deprecations on 0.117.0, so `just nu-lint` cannot find them; `just doctor`
+  warns when the list is for another version.
+
+## Agent sandbox (macOS, Linux)
+
+Coding agents run inside a kernel sandbox: [nono](https://nono.sh) (Seatbelt on
+macOS, Landlock on Linux). The boundary is the kernel, not the launcher and not
+the agent's own permission rules: every child process inherits it, and a process
+inside cannot widen it (`nono run` inside the sandbox cannot start). Windows has
+no nono (WSL2 later); `agent-run.nu` refuses to run there.
+
+| Profile         | For                                          | Filesystem                                                                  | Network |
+| --------------- | -------------------------------------------- | --------------------------------------------------------------------------- | ------- |
+| `dev-base`      | base of the others                           | the repository read-write (`--allow-cwd`), toolchains read-only (mise, `~/.local/bin`, rustup, `~/.cargo/bin`, Git and Nushell config), Cargo registry/git, the mise cache and the agent-only caches read-write; no secrets | open |
+| `dev-tools`     | tool servers: the Nushell MCP server Zed starts for its own agent | as `dev-base`                                                               | blocked, except `localhost:4227` (sccache) |
+| `dev-local`     | an agent that talks to the local LLM (`mlxcel serve`) | as `dev-base`                                                      | blocked, except `localhost:<local_llm_port>` (default 8080) and `localhost:4227` |
+| `dev-frontier`  | Claude Code on Bedrock (profile `poste`)     | `dev-base` + `~/.claude` and `~/.claude.json` read-write + one secret-free AWS config | through nono's proxy: Bedrock runtime, Bedrock and STS of the region, `crates.io`, `index.crates.io`, `static.crates.io`, `github.com`; plus `localhost:4227` |
+
+`dev-frontier` is standalone on purpose: the registry profile `nolabs-ai/claude`
+also grants the macOS Keychains, `~/Library/Preferences`, all of `~/.cache` and
+`~/Library/Caches`, and LaunchServices, and a child profile cannot remove
+inherited grants. Each grant of `dev-frontier` was found by running Claude Code
+under the profile and reading the denials (reasons are in the template header).
+Not granted: `~/claude-code-with-bedrock`, `~/.claude-code-session`, `~/.aws`.
+
+Profiles are templates in `dot_config/nono/profiles/`, rendered to
+`~/.config/nono/profiles/`. `nono profile validate <name>` checks one;
+`nono profile show <name>` prints it resolved.
+
+**Launcher.** `~/.local/bin/agent-run.nu` is the only entry point:
+
+```sh
+nu --no-config-file ~/.local/bin/agent-run.nu <profile> <command> [args...]
+```
+
+It `exec`s `nono run --profile <profile> --allow-cwd -- <command>`: the
+directory the agent was started in is read-write, flags after the profile pass
+through, and stdin/stdout reach the agent untouched (ACP and MCP speak over
+them). Every launcher (Zed, a terminal, future tools) goes through it, so the
+boundary does not depend on which one started the agent. For every profile it
+also sets, before `exec`:
+
+- `SCCACHE_DIR=~/.cache/sccache-agent`, `CARGO_TARGET_DIR=~/.cache/cargo-target-agent/<project>-<hash>`,
+  `SCCACHE_SERVER_PORT=4227`, `SCCACHE_IDLE_TIMEOUT=600`, `SCCACHE_CACHE_SIZE=10G`
+  and a private `TMPDIR` (`~/.cache/agent-tmp`); they are built by `agent-env` in
+  `agent-run.nu`, which `just test-agent` reads. Agent build artifacts are never
+  reused by builds you run outside the sandbox. sccache stays on: its server runs inside the sandbox
+  (rustc runs proc macros) and announces itself to its client through a Unix
+  socket in `TMPDIR`, which is why `TMPDIR` is private and the only place sockets
+  are granted. One agent session at a time: the server may outlive the session
+  (idle timeout). `~/.cache/sccache` and `~/.cargo/target` are not writable.
+- **Two caches, two limits.** The interactive shell (port 4226, `~/.cache/sccache`,
+  `~/.cargo/target`) keeps `sccache_cache_size` (default 50G, `[env]` of
+  `~/.cargo/config.toml`); the agent cache is capped at 10G, set only by the
+  launcher. Cargo's `[env]` never overrides a variable that is already set, so the
+  50G does not reach the agent. sccache reads its limit **when the server starts**:
+  a server already running on 4227 keeps its old limit until it exits (idle
+  timeout, 10 minutes after the last build). To apply 10G: end the agent session,
+  wait out the idle timeout, check that
+  `lsof -nP -iTCP:4227 -sTCP:LISTEN` prints nothing, start a new session, and
+  look for `Max cache size 10 GiB` in `sccache --show-stats` run **in that
+  session** (it starts the server inside the sandbox; never run it from a normal
+  terminal with these variables). An existing cache larger than 10G is not
+  deleted by the setting: sccache trims it as new entries come in.
+- **Another project after closing Zed.** The sccache server outlives its session
+  and keeps the sandbox (the working directory grant) of the project that started
+  it. A session in another project would reach it through the same port 4227 and
+  fail to read its own sources. The launcher therefore looks, outside the sandbox
+  and before starting nono, at who listens on 4227 (`lsof`): an sccache server
+  whose working directory is not inside the new project is stopped with
+  `sccache --stop-server` (the cache is on disk), and a server of the same project
+  is left alone. Two projects open at the same time are still not supported: the
+  second stops the server of the first. The Cargo target is one directory per project below the granted
+  `~/.cache/cargo-target-agent`, on purpose: `cargo clean` deletes the target
+  directory itself, and Cargo recreates it with a write to its parent, which the
+  sandbox grants only if the parent is the granted directory. A target that was
+  the granted directory could never be recreated (`Operation not permitted` on
+  `~/.cache/cargo-target-agent<random>`). The shared sccache cache stays in
+  `~/.cache/sccache-agent`.
+
+**Nested start.** nono cannot run inside a nono sandbox. When the launcher is
+started from inside one (the agent starts Zed's context servers), it execs the
+command directly instead: the child inherits the sandbox it is already in. A
+variable alone can be set by anyone, so it does this only when `NONO_CAP_FILE` is
+set **and** the home directory is not listable (no profile grants it). If the
+variable is set but home is readable, it refuses: nothing starts unsandboxed. The
+refusals about the working directory (home, the repositories root, a host or an
+owner) come first and apply in both cases.
+
+**Credentials (`dev-frontier` only).** The launcher runs the `credential_process`
+of AWS profile `claude-code` (read from `~/.aws/config`) outside the sandbox,
+parses its JSON in memory, and passes only `AWS_ACCESS_KEY_ID`,
+`AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_REGION` and
+`AWS_CREDENTIAL_EXPIRATION` to the sandboxed process. The helper's output is
+never printed; the expiry goes to stderr. If the helper fails or returns
+anything unusable the launcher exits non-zero and starts nothing. A session lasts
+as long as the credentials: start a new thread after the expiry.
+
+`~/.claude/settings.json` sets `AWS_PROFILE` and overrides the process
+environment, and the AWS SDK then prefers that profile over static keys. The
+sandbox cannot read `~/.aws`, so the launcher also sets `AWS_CONFIG_FILE` to
+`~/.config/nono/aws-config` (secret-free; the profile of the same name has a
+`credential_process` that only prints the variables above) and
+`AWS_SHARED_CREDENTIALS_FILE=/dev/null`. `settings.json` and `claude-acp` stay
+untouched. Claude still tries `awsAuthRefresh` at startup; inside the sandbox
+the helper is not reachable, so that attempt fails harmlessly.
+
+**Zed.**
+
+- `Claude (nono)` (macOS, Linux): a `custom` agent that starts the adapter through
+  the launcher with `dev-frontier`. The adapter is the mise-managed
+  `github:agentclientprotocol/claude-agent-acp`, pinned to the version of the
+  registry entry (it ships the same `claude` binary; the binaries are identical to
+  Zed's cache), with a stable link `~/.local/bin/claude-agent-acp`. Bump the pin
+  together with Zed's registry version. There is no `claude-acp` entry on macOS and
+  Linux; on Windows `claude-acp` stays, unsandboxed, because without it profile
+  `poste` would have no Claude there.
+- `context_servers.nushell` (the Nushell MCP server, `nushell_mcp`) starts through
+  the launcher with `dev-tools`: no network. Zed hands its context servers to the
+  ACP agent, which starts them itself, so Claude's copy of the server runs inside
+  `dev-frontier` (the launcher execs it directly, see below), with the same
+  arguments and `env` as the entry, so it is isolated too. The `dev-tools`
+  instance, under `nono run --profile dev-tools`, is the one Zed starts for its own
+  agent: two instances is normal, and each runs under the profile of its client.
+
+**`agent-audit`.** The sandbox does not stop what the agent writes inside the
+repository, in `~/.claude` and in the shared Cargo caches, and that runs later
+with your privileges. After a session, outside the sandbox and inside the
+repository, run `agent-audit`: it returns `{kind, item}` rows for Git hooks,
+local Git config keys that run programs (`core.hooksPath`, `core.fsmonitor`,
+`alias.*`, `filter.*`, `credential.*`, `url.*`, ...), changed, untracked or
+ignored tool files (`.zed`, `.vscode`, `.envrc`, `mise.toml`, `justfile`,
+`.cargo/config.toml`, `build.rs`, `.claude`, `CLAUDE.md`, `AGENTS.md`, `.mcp.json` (repository-level MCP servers that Claude would start), ...), and
+`~/.claude` when it differs from chezmoi. It never runs what it lists: `git
+status` gets `core.fsmonitor=false` and is skipped when the local config defines
+a `filter.*`.
+
+**Reviewed baseline (`agent-audit --mark-reviewed`).** The agent can commit in the
+dotfiles (it cannot push), so a clean tree does not say the commits are yours.
+`~/.claude` is compared with chezmoi only when the dotfiles source *is* a commit
+you reviewed, because `chezmoi verify` renders the templates. What counts as
+reviewed:
+
+- **With a baseline.** After you read the changes, run `agent-audit
+  --mark-reviewed` in the dotfiles repository, in your own terminal. It records
+  the full SHA of HEAD in `~/.local/state/agent-audit/<hash of the repository
+  path>.json` (version, path, root commits, SHA, time; no secrets), through a
+  temporary file and a rename. Later runs list every commit after the baseline
+  (`dotfiles-commit`) and compare `~/.claude` only when HEAD *is* the baseline.
+- **Why outside nono, and why that location.** The marker is your decision, so the
+  agent must not be able to write it. No profile grants `~/.local/state/agent-audit`
+  or a parent (`~/.local/bin` and `~/.local/state/mise` are read-only; checked with
+  `nono why --self --path ... --op write`); `~/.cache`, `~/.claude` and `~/.cargo`
+  are writable and are not used. The command refuses when `NONO_CAP_FILE` is set,
+  when the home directory cannot be listed, when stdin is not a terminal (it asks
+  for a `y`: a pipe or a script cannot answer), outside the chezmoi source, on a
+  detached HEAD, and when the work tree is not exactly HEAD. Never add a grant for
+  the state directory.
+- **What it guarantees.** One commit of one repository is what you reviewed. It
+  does not say the applied configuration equals it (an unapplied commit, or a
+  changed `~/.claude`, still shows as `claude-config`), nor that anything outside
+  the dotfiles (`~/.claude.json`, the shared Cargo caches) is safe.
+- **A tree is HEAD only if** `git status` against a throw-away index built from
+  HEAD is empty, untracked and ignored files included (chezmoi reads them; a
+  `.DS_Store` is ignored). The real index is not used: `assume-unchanged`,
+  `skip-worktree` or a restored mtime could hide an edit in it. Git runs with
+  `--no-replace-objects` (a `replace` ref would rewrite history), the work tree
+  forced to the source, and no fsmonitor. A local config with `filter.*`,
+  `include*`, `core.worktree` or `core.sparseCheckout` is reported and the tree is
+  not read.
+- **Invalid baseline.** A marker that is not valid JSON, has no full SHA, belongs
+  to another path or other root commits, points to a commit that is gone, or is
+  not an ancestor of HEAD gives a `dotfiles-baseline` row and `~/.claude` is not
+  compared. History is never trusted again on its own: after a rebase, an amend, a
+  reset or a switch to an unrelated branch, review and mark again. A branch that
+  contains the baseline is fine; its new commits are listed.
+- **No marker yet (or no upstream).** Without any marker, the old behaviour stays:
+  commits the upstream does not have are listed, and `~/.claude` is compared when
+  there are none. Without an upstream either, the row says so and `~/.claude` is
+  skipped, so a local branch needs a baseline. The upstream is only a fallback: an
+  agent can move the remote-tracking refs inside `.git`, so a valid baseline always
+  wins, and an invalid one never falls back to it.
+- **chezmoi rendering.** A reviewed commit is not enough if templates call
+  functions that run programs (`output`, the secret managers, ...): then
+  `~/.claude` is not compared and `--mark-reviewed` refuses (a tripwire over the
+  tracked files, comments removed; none today). `chezmoi verify` may also fetch
+  the pinned `.chezmoiexternal` archives; it does not run `.chezmoiscripts`.
+  Review commits with `git -C (chezmoi source-path) log -p <baseline>..HEAD`.
+  `just test-agent` runs the tests (temporary repositories and home; the real
+  marker is never touched). The confirmation prompt and the real marking need a
+  terminal outside nono and are tested by hand.
+
+**What the permission rules still do.** `~/.claude/settings.json` (`ask` and
+`deny`) is UX: it prompts before `chezmoi apply`, `git push`, and so on, and
+matches the command text. It is not a boundary; the profile is.
+
+### Known limits
+
+Found by the tests (macOS, nono 0.82.0):
+
+- **`~/.claude` is read-write in `dev-frontier`**: the agent can change
+  `settings.json` (hooks, env), `CLAUDE.md` and skills, which Claude Code runs
+  or follows outside the sandbox later. `agent-audit` reports drift against
+  chezmoi, but only for files chezmoi manages. On macOS and Linux no unsandboxed
+  Claude reads `~/.claude` from Zed anymore (there is no `claude-acp` entry), but a
+  `claude` started by hand in a terminal still does.
+- **Shared Cargo state is a persistence channel.** `~/.cargo/registry`,
+  `~/.cargo/git` and the mise cache are read-write and also used by your builds
+  outside the sandbox; `agent-audit` cannot see them. (The target directory and
+  the sccache cache are agent-only.)
+- **`dev-base` has open network** (a profile cannot lift an inherited block, so
+  the base cannot block). Use `dev-tools` or `dev-local` for anything that does
+  not need the network.
+- **The SSH agent socket is denied.** The macOS launchd agent (`SSH_AUTH_SOCK`,
+  where KeePassXC loads keys while it is unlocked) was reachable whenever
+  outbound network was allowed: with KeePassXC locked `ssh-add -l` exits 1
+  (reachable, no keys); unlocked it would have listed the keys.
+  `/private/var/run/com.apple.launchd.*` is denied explicitly. Commits signed by
+  the agent therefore fail: use `git -c commit.gpgsign=false commit`, or commit
+  yourself. Linux: Landlock does not mediate pathname sockets (TODO).
+- **Whole `cargo clean` fails in the sandbox**: it deletes the target directory
+  itself, and the sandbox cannot recreate it (its parent `~/.cache` is not
+  writable). The launcher recreates the directories at the next start;
+  `cargo clean -p <crate>` works.
+- **Credentials last as long as the cached helper credentials**: the launcher
+  passes whatever remaining validity the helper returns (printed at start).
+- `localhost` is closed except the profile's own ports; `open_port` is
+  bidirectional, so the agent may also listen on them. `nono why` does not model
+  `open_port`: trust the tests.
+- `mise` warns about `tool-purgatory.json` it cannot write: harmless (the trust
+  state is read-only on purpose, `mise trust` is denied).
 
 ## Daily workflow
 
@@ -243,15 +548,16 @@ Zed rewrites its settings file when settings change from the UI: run
 ├── .chezmoi.toml.tmpl          # init prompts (profiles, Bedrock ARNs), age, Windows nu interpreter
 ├── .chezmoidata.toml           # shared defaults (locale, sccache size, ghr root, profiles)
 ├── .chezmoidata/               # bedrock.toml, mpv.toml
-├── .chezmoiexternal.toml.tmpl  # alacritty-theme clone
+├── .chezmoiexternal.toml.tmpl  # alacritty-theme clone; pinned Nushell agent skill (poste)
 ├── .chezmoiignore              # profile and per-OS gating
 ├── .chezmoiscripts/            # run_onchange install, links, Nushell init, mobile targets
 ├── .chezmoitemplates/          # shared templates: nushell, alacritty, zed, helix, gh, mpv, helpers
 ├── AppData/Roaming/            # Windows targets (include the shared templates)
 ├── Library/Application Support/# macOS Nushell target
-├── dot_config/                 # ~/.config: mise, nushell, alacritty, zed, helix, gh, mpv, git, atuin, starship
+├── dot_config/                 # ~/.config: mise, nono, nushell, alacritty, zed, helix, gh, mpv, git, atuin, starship
+├── dot_local/bin/              # ~/.local/bin: agent-run.nu (nono launcher)
 ├── dot_cargo/                  # ~/.cargo/config.toml
-├── dot_aws/, dot_claude/       # profile poste
+├── dot_aws/, dot_claude/       # profile poste (dot_claude: settings, CLAUDE.md, skills/nushell-local)
 ├── claude-code-with-bedrock/   # encrypted company config (profile poste)
 ├── Repos/ghr.toml              # ghr profiles
 ├── dot_gitconfig.tmpl, dot_zprofile, dot_profile

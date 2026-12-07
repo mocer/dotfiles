@@ -1,6 +1,6 @@
 {{- /*
-  Stable Nushell binary and lsp.nu path for the current OS, as JSON.
-  Usage: {{ $p := includeTemplate "nu-paths" . | fromJson }}  ->  $p.nu, $p.lsp, $p.alacrittyDir
+  Stable Nushell binary, config directory and entry points for the current OS, as JSON.
+  Usage: {{ $p := includeTemplate "nu-paths" . | fromJson }}  ->  $p.nu, $p.lsp, $p.mcp, $p.modules, $p.alacrittyDir
   The Nushell and Alacritty config directories follow the Phase 3 table.
 */ -}}
 {{- $home := .chezmoi.homeDir -}}
@@ -13,4 +13,4 @@
 {{-   $nuDir = joinPath $home "AppData" "Roaming" "nushell" -}}
 {{-   $alacrittyDir = joinPath $home "AppData" "Roaming" "alacritty" -}}
 {{- end -}}
-{{- dict "nu" $nu "lsp" (joinPath $nuDir "lsp.nu") "alacrittyDir" $alacrittyDir | toJson -}}
+{{- dict "nu" $nu "lsp" (joinPath $nuDir "lsp.nu") "mcp" (joinPath $nuDir "mcp.nu") "modules" (joinPath $nuDir "modules") "alacrittyDir" $alacrittyDir | toJson -}}

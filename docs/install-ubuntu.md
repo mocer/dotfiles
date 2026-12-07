@@ -147,13 +147,16 @@ chezmoi apply
 
 When it ends, open a new terminal, go to `<clone>` and run `just doctor`: every line should be `ok`.
 
-**Profile `poste`: check Claude.** The dotfiles install no separate Claude Code command. Zed runs Claude Code as the Claude Agent and takes its Bedrock settings from `~/.claude/settings.json`, which chezmoi rendered from your ARNs.
+**Profile `poste`: check Claude.** The dotfiles install no separate Claude Code command. On Ubuntu Zed runs Claude Code only as `Claude (nono)`, the adapter inside a nono sandbox (there is no `claude-acp` entry), and takes its Bedrock settings from `~/.claude/settings.json`, which chezmoi rendered from your ARNs.
 
-1. In Zed, open the Agent Panel, start a new Claude Agent thread and send a short message. An answer means the credential helper, Bedrock and the inference profile ARNs work together.
+1. In Zed, open the Agent Panel, start a new `Claude (nono)` thread and send a short message. An answer means the credential helper, Bedrock and the inference profile ARNs work together.
 2. Optional: pick a Bedrock model in the Agent Panel to test Zed's native Bedrock provider, which uses the same AWS profile.
 3. If you also run Claude Code in a terminal, `/status` shows the resolved region.
+4. In a new `Claude (nono)` thread ask which skills and instructions it sees. It must name `nushell` and `nushell-local`; if it does not, run `just doctor`.
 
 If the thread cannot authenticate, see the `poste` entries of the troubleshooting section.
+
+**The Linux sandbox is not verified yet.** `Claude (nono)` uses nono's Landlock backend, but the sandbox tests (README, "Agent sandbox") have so far been run on macOS only: Landlock does not mediate pathname sockets, for example. Until the Linux phase, `mcp__nushell__evaluate` still asks before each call here (it is allowed without a prompt on macOS only). `mcp.nu` still refuses to start outside a sandbox: if the Nushell MCP server fails to start in a thread, run it through the launcher in a terminal to see why: `nu --no-config-file ~/.local/bin/agent-run.nu dev-tools ~/.local/bin/nu --config ~/.config/nushell/mcp.nu --mcp`.
 
 ## After the apply
 

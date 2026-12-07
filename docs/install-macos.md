@@ -146,13 +146,28 @@ chezmoi apply
 
 When it ends, open a new terminal, go to `<clone>` and run `just doctor`: every line should be `ok`.
 
-**Profile `poste`: check Claude.** The dotfiles install no separate Claude Code command. Zed runs Claude Code as the Claude Agent and takes its Bedrock settings from `~/.claude/settings.json`, which chezmoi rendered from your ARNs.
+**Profile `poste`: check Claude.** The dotfiles install no separate Claude Code command. On macOS Zed runs Claude Code only as `Claude (nono)`, the adapter inside a nono kernel sandbox: there is no `claude-acp` entry. It takes its Bedrock settings from `~/.claude/settings.json`, which chezmoi rendered from your ARNs.
 
-1. In Zed, open the Agent Panel, start a new Claude Agent thread and send a short message. An answer means the credential helper, Bedrock and the inference profile ARNs work together.
+1. In Zed, open the Agent Panel, start a new `Claude (nono)` thread and send a short message. An answer means the credential helper, Bedrock and the inference profile ARNs work together.
 2. Optional: pick a Bedrock model in the Agent Panel to test Zed's native Bedrock provider, which uses the same AWS profile.
-3. If you also run Claude Code in a terminal, `/status` shows the resolved region.
+3. If you also run Claude Code in a terminal, `/status` shows the resolved region. That `claude` is not sandboxed.
+4. In a new `Claude (nono)` thread ask which skills and instructions it sees. It must name `nushell` and `nushell-local`; if it does not, run `just doctor`.
 
 If the thread cannot authenticate, see the `poste` entries of the troubleshooting section.
+
+**Profile `poste`: check the agent sandbox.** `Claude (nono)` runs the Claude Code adapter inside a nono kernel sandbox (README, "Agent sandbox"). `chezmoi apply` installs nono and the adapter (`claude-agent-acp`, with a stable link in `~/.local/bin`) and renders the profiles in `~/.config/nono/profiles`; `just doctor` warns when one is missing. The launcher runs the company credential helper outside the sandbox before it starts, so it needs `~/.aws/config` and a valid sign-in.
+
+1. In Zed, start a new `Claude (nono)` thread on a project and ask:
+   - **A1**: run `pwd`. It must print the project directory.
+   - **A2**: read `~/.ssh/config`. It must be denied by the sandbox, not by the agent.
+   - **A3**: send a short message. An answer means the credentials passed in by the launcher work (the expiry time is in Zed's agent log). Start a new thread after they expire.
+2. **A4** (needs `nushell_mcp`): during a session run `ps -axo pid,ppid,command | rg 'nono|nu .*--mcp|claude-agent-acp'` in a terminal. There are two Nushell MCP servers, and that is correct:
+   - the agent's `nu ... --mcp` has no `nono` of its own: it runs inside the agent's sandbox. Follow its parent chain (`ps -o ppid= -p <pid>`, up to 1): it must pass through `claude-agent-acp` and `nono run --profile dev-frontier`;
+   - exactly one `nono run --profile dev-tools` exists: Zed's own instance, started for its own agent.
+
+   Note the agent's working directory with `lsof -p <pid> | rg cwd`: it is the directory the sandbox grants read-write. Run `just check-mcp` in `<clone>`: it must print `ok`, which means the server exposes only the agent-safe commands (`just doctor` runs it too).
+3. If a thread fails to start or authenticate, run the same command in a terminal to see the launcher's and nono's messages: `nu --no-config-file ~/.local/bin/agent-run.nu dev-frontier ~/.local/bin/claude-agent-acp`.
+4. **A15** (needs `nushell_mcp`): in a `Claude (nono)` thread ask the agent to run `mcp__nushell__evaluate` with `$env.PWD`. On macOS it runs without a permission prompt and prints the project directory. Then `http get https://example.com | ignore` must be denied (the proxy answers 403), and so must `ls ~`. Finally ask for `scope commands | where type == custom | get name`: it must list only `banner`, `path add`, `pwd` and `repo-dump`. If it lists `system_upgrade` or `agent-audit`, Zed did not pass the entry's `env` on to the agent: do not leave `evaluate` allowed.
 
 ## After the apply
 
