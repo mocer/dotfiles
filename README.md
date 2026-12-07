@@ -325,7 +325,7 @@ them). Every launcher (Zed, a terminal, future tools) goes through it, so the
 boundary does not depend on which one started the agent. For every profile it
 also sets, before `exec`:
 
-- `SCCACHE_DIR=~/.cache/sccache-agent`, `CARGO_TARGET_DIR=~/.cache/cargo-target-agent`,
+- `SCCACHE_DIR=~/.cache/sccache-agent`, `CARGO_TARGET_DIR=~/.cache/cargo-target-agent/<project>-<hash>`,
   `SCCACHE_SERVER_PORT=4227`, `SCCACHE_IDLE_TIMEOUT=600`, `SCCACHE_CACHE_SIZE=10G`
   and a private `TMPDIR` (`~/.cache/agent-tmp`); they are built by `agent-env` in
   `agent-run.nu`, which `just test-agent` reads. Agent build artifacts are never
@@ -355,10 +355,13 @@ also sets, before `exec`:
   whose working directory is not inside the new project is stopped with
   `sccache --stop-server` (the cache is on disk), and a server of the same project
   is left alone. Two projects open at the same time are still not supported: the
-  second stops the server of the first. Everything else the agents share
-  (`~/.cache/agent-tmp`, `~/.cache/cargo-target-agent`) is directories, not
-  processes: a build of the old project may still hold the Cargo lock on the
-  target directory until it ends.
+  second stops the server of the first. The Cargo target is one directory per project below the granted
+  `~/.cache/cargo-target-agent`, on purpose: `cargo clean` deletes the target
+  directory itself, and Cargo recreates it with a write to its parent, which the
+  sandbox grants only if the parent is the granted directory. A target that was
+  the granted directory could never be recreated (`Operation not permitted` on
+  `~/.cache/cargo-target-agent<random>`). The shared sccache cache stays in
+  `~/.cache/sccache-agent`.
 
 **Nested start.** nono cannot run inside a nono sandbox. When the launcher is
 started from inside one (the agent starts Zed's context servers), it execs the

@@ -164,11 +164,15 @@ def cases []: nothing -> list<record> {
     [
         # sccache: the launcher environment ---------------------------------
         {name: "sccache: agent limit is 10G, the rest of the agent environment is kept", run: {|ctx|
-            let agent = (nu --no-config-file -c $"source '($LAUNCHER)'; agent-env '/home/u' | to json" | from json)
+            let agent = (nu --no-config-file -c $"source '($LAUNCHER)'; agent-env '/home/u' '/home/u/Repos/h/o/proj' | to json" | from json)
             expect ($agent.SCCACHE_CACHE_SIZE == "10G") $"SCCACHE_CACHE_SIZE is ($agent.SCCACHE_CACHE_SIZE)"
             expect ($agent.SCCACHE_DIR == "/home/u/.cache/sccache-agent") $"SCCACHE_DIR is ($agent.SCCACHE_DIR)"
             expect ($agent.SCCACHE_SERVER_PORT == "4227") $"port is ($agent.SCCACHE_SERVER_PORT)"
-            expect ($agent.CARGO_TARGET_DIR == "/home/u/.cache/cargo-target-agent") $"target is ($agent.CARGO_TARGET_DIR)"
+            expect ($agent.CARGO_TARGET_DIR =~ '^/home/u/\.cache/cargo-target-agent/proj-[0-9a-f]{8}$') $"target is ($agent.CARGO_TARGET_DIR)"
+            # cargo clean removes the target dir itself: it must not be the granted directory.
+            expect ($agent.CARGO_TARGET_DIR != "/home/u/.cache/cargo-target-agent") "target is the granted directory itself"
+            let other = (nu --no-config-file -c $"source '($LAUNCHER)'; agent-env '/home/u' '/home/u/Repos/h/o/other' | get CARGO_TARGET_DIR" | str trim)
+            expect ($other != $agent.CARGO_TARGET_DIR) "two projects share a target directory"
             expect ($agent.SCCACHE_IDLE_TIMEOUT == "600") "idle timeout changed"
             expect ($agent.TMPDIR == "/home/u/.cache/agent-tmp") "TMPDIR changed"
         }}
@@ -196,7 +200,7 @@ def cases []: nothing -> list<record> {
             expect ($cargo =~ 'default "50G"') "interactive size default changed"
             expect (not ($cargo =~ '10G|sccache-agent|4227')) "agent settings leaked into ~/.cargo/config.toml"
             expect ((open ($ROOT | path join ".chezmoidata.toml") | get sccache_cache_size) == "50G") "data default changed"
-            let agent = (nu --no-config-file -c $"source '($LAUNCHER)'; agent-env '/h' | to json" | from json)
+            let agent = (nu --no-config-file -c $"source '($LAUNCHER)'; agent-env '/h' '/h/Repos/h/o/proj' | to json" | from json)
             expect ($agent.SCCACHE_DIR != "/h/.cache/sccache" and $agent.CARGO_TARGET_DIR != "/h/.cargo/target") "agent shares a directory"
             expect ($agent.SCCACHE_SERVER_PORT != "4226") "agent shares the interactive port"
             expect (($agent | columns | where {|c| $c =~ '^SCCACHE' } | sort) == ["SCCACHE_CACHE_SIZE" "SCCACHE_DIR" "SCCACHE_IDLE_TIMEOUT" "SCCACHE_SERVER_PORT"]) "unexpected SCCACHE variables"

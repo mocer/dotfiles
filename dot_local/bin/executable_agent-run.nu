@@ -86,7 +86,7 @@ def --wrapped main [
 
     # The agent's build state (own sccache, target dir, TMPDIR, server port, size
     # limit): see agent-env. The directories must exist before the sandbox starts.
-    let env_vars = (agent-env $nu.home-dir)
+    let env_vars = (agent-env $nu.home-dir $cwd)
     mkdir $env_vars.SCCACHE_DIR $env_vars.CARGO_TARGET_DIR $env_vars.TMPDIR
     # Empty config and data home of `nu --mcp` (--config-home, XDG_DATA_HOME in the
     # Zed settings): without it the server loads the interactive autoload. It must
@@ -124,12 +124,18 @@ def --wrapped main [
 # The sccache client and server talk through a Unix socket in the temp dir: a
 # private TMPDIR keeps that grant away from the sockets of other applications
 # (the shared one is under /var/folders). The profiles grant it, sockets included.
-def agent-env [home: string]: nothing -> record {
+def agent-env [home: string, project: string]: nothing -> record {
     let cache = ($home | path join ".cache")
+    # One target directory per project, below the directory the profiles grant: the
+    # grant covers the subdirectories, but not their parent (~/.cache). `cargo clean`
+    # removes the target directory itself and Cargo then creates it again, which
+    # needs write access to its parent: a target that is the granted directory
+    # could never be recreated inside the sandbox (Operation not permitted).
+    let slug = $"($project | path basename)-($project | hash sha256 | str substring 0..<8)"
     {
         TMPDIR: ($cache | path join "agent-tmp")
         SCCACHE_DIR: ($cache | path join "sccache-agent")
-        CARGO_TARGET_DIR: ($cache | path join "cargo-target-agent")
+        CARGO_TARGET_DIR: ($cache | path join "cargo-target-agent" $slug)
         SCCACHE_SERVER_PORT: "4227"
         SCCACHE_IDLE_TIMEOUT: "600"
         SCCACHE_CACHE_SIZE: "10G"
