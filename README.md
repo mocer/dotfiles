@@ -373,13 +373,15 @@ refusals about the working directory (home, the repositories root, a host or an
 owner) come first and apply in both cases.
 
 **Credentials (`dev-frontier` only).** The launcher runs the `credential_process`
-of AWS profile `claude-code` (read from `~/.aws/config`) outside the sandbox,
-parses its JSON in memory, and passes only `AWS_ACCESS_KEY_ID`,
+of AWS profile `claude-code` (read from `~/.aws/config`) outside the sandbox and
+never prints its output. Two modes, `AGENT_RUN_CREDENTIALS` (default `renew`,
+described below; `static` is the rollback). In `static` mode it
+parses the JSON in memory, and passes only `AWS_ACCESS_KEY_ID`,
 `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_REGION` and
 `AWS_CREDENTIAL_EXPIRATION` to the sandboxed process. The helper's output is
 never printed; the expiry goes to stderr. If the helper fails or returns
-anything unusable the launcher exits non-zero and starts nothing. In this default
-(`static`) mode a session lasts as long as the credentials: start a new thread
+anything unusable the launcher exits non-zero and starts nothing (both modes). In
+`static` mode a session lasts as long as the credentials: start a new thread
 after the expiry.
 
 `~/.claude/settings.json` sets `AWS_PROFILE` and overrides the process
@@ -391,11 +393,12 @@ sandbox cannot read `~/.aws`, so the launcher also sets `AWS_CONFIG_FILE` to
 untouched. Claude still tries `awsAuthRefresh` at startup; inside the sandbox
 the helper is not reachable, so that attempt fails harmlessly.
 
-**Credential renewal (`AGENT_RUN_CREDENTIALS=renew`, opt-in).** Claude Code runs
+**Credential renewal (`AGENT_RUN_CREDENTIALS=renew`, the default).** Claude Code runs
 `credential_process` again shortly before the credentials it holds expire (about
-30 s before; verified on 2.1.333 with synthetic credentials and a fake endpoint,
-not yet with the real service). In `renew` mode the launcher therefore passes a
-file instead of variables:
+30 s before; verified on 2.1.333, with synthetic credentials and with a real
+session that crossed an expiry). The helper returns newer credentials only in the
+last ~11-45 s before the expiry, without a sign-in (measured). In `renew` mode the
+launcher therefore passes a file instead of variables:
 
 - `agent-creds.nu start` runs the helper once outside the sandbox (failure: nothing
   starts) and writes the credentials, as the helper's JSON, to
@@ -418,7 +421,8 @@ file instead of variables:
 
 Diagnose without secrets: `nu --no-config-file ~/.local/bin/agent-creds.nu status`
 (agent running or gone, expiry, last log lines). Back to the previous behaviour:
-unset `AGENT_RUN_CREDENTIALS` (or set `static`); nothing else changes.
+set `AGENT_RUN_CREDENTIALS=static` (in the `env` of the Zed agent entry, or in the
+terminal that starts the launcher); nothing else changes.
 
 **Zed.**
 
@@ -537,10 +541,11 @@ Found by the tests (macOS, nono 0.82.0):
   itself, and the sandbox cannot recreate it (its parent `~/.cache` is not
   writable). The launcher recreates the directories at the next start;
   `cargo clean -p <crate>` works.
-- **Credentials last as long as the cached helper credentials** (default `static`
-  mode): the launcher passes whatever remaining validity the helper returns
-  (printed at start). `renew` mode removes that limit; it needs the helper to hand
-  out newer credentials without an interactive sign-in (see "Credential renewal").
+- **Credentials last as long as the cached helper credentials** (`static`
+  mode only): the launcher passes whatever remaining validity the helper returns
+  (printed at start). The default `renew` mode removes that limit while the helper
+  can hand out newer credentials without an interactive sign-in; when its
+  sign-in expires, sign in again and start a new thread (see "Credential renewal").
 - `localhost` is closed except the profile's own ports; `open_port` is
   bidirectional, so the agent may also listen on them. `nono why` does not model
   `open_port`: trust the tests.

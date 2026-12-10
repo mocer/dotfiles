@@ -104,10 +104,11 @@ def --wrapped main [
     # A profile may also be given as a file path: its name is the file stem.
     #
     # AGENT_RUN_CREDENTIALS selects how they reach the sandbox:
-    #   static (default): environment variables, valid until they expire.
-    #   renew: a read-only credentials file kept fresh by a background supervisor
-    #          that stops with the agent (agent-creds.nu). Unset it to go back.
-    let mode = ($env.AGENT_RUN_CREDENTIALS? | default "static")
+    #   renew (default): a read-only credentials file kept fresh by a background
+    #          supervisor that stops with the agent (agent-creds.nu).
+    #   static: environment variables, valid until they expire (the previous
+    #          behaviour, kept as the rollback: AGENT_RUN_CREDENTIALS=static).
+    let mode = ($env.AGENT_RUN_CREDENTIALS? | default "renew")
     if $mode not-in ["static" "renew"] {
         error make {msg: $"agent-run.nu: AGENT_RUN_CREDENTIALS is '($mode)': use static or renew"}
     }

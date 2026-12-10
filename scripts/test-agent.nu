@@ -271,10 +271,14 @@ def run-launcher [ctx: record, l: record, profile: string, --env-extra: record =
         FAKE_NONO_LOG: $l.nono_log
         AWS_ACCESS_KEY_ID: ""
         AGENT_AWS_CREDENTIALS_FILE: ""
-    } | merge $env_extra)
+    } | merge ($env_extra | reject --optional AGENT_RUN_CREDENTIALS))
+    # The caller's own mode must not leak into a test: it is removed, and set only
+    # when the test asks for one (no mode = the launcher's default).
+    let mode = ($env_extra | get --optional AGENT_RUN_CREDENTIALS)
+    let assign = (if $mode == null { [] } else { [$"AGENT_RUN_CREDENTIALS=($mode)"] })
     with-env $vars {
         cd $l.repo
-        $stdin | ^env -u NONO_CAP_FILE $nu.current-exe --no-config-file ($l.lbin | path join "agent-run.nu") $profile ($l.stubs | path join "agent.sh") | complete
+        $stdin | ^env -u NONO_CAP_FILE -u AGENT_RUN_CREDENTIALS ...$assign $nu.current-exe --no-config-file ($l.lbin | path join "agent-run.nu") $profile ($l.stubs | path join "agent.sh") | complete
     }
 }
 
@@ -459,6 +463,20 @@ def cases []: nothing -> list<record> {
             expect (not (session-dir $ctx $agent | path exists)) "the stale session was not removed"
             expect ((cred-file $ctx $next | path exists)) "the new session is missing"
         }}
+        {name: "creds status: lists the session, its expiry and the log, without a credential", run: {|ctx|
+            setup-helper $ctx [(creds-json 1 1hr)]
+            let agent = (fake-agent $ctx)
+            expect ((run-creds $ctx start claude-code ($agent | into string)).exit_code == 0) "start failed"
+            start-supervisor $ctx $agent "--step" "100ms" | ignore
+            sleep 500ms
+            let r = (run-creds $ctx status)
+            expect ($r.exit_code == 0) $"status failed: ($r.stderr)"
+            expect ($r.stderr =~ $"session ($agent): agent running, expires \\d\\d:\\d\\d:\\d\\d .in 59min") $"unexpected status: ($r.stderr)"
+            expect ($r.stderr =~ 'supervisor started') "the log is not shown"
+            expect (not (($r.stdout + $r.stderr) =~ 'AKIATEST|SECRETTEST|TOKENTEST')) "status printed a credential"
+            let none = (run-creds ($ctx | upsert home ($ctx.home | path join "empty")) status)
+            expect ($none.exit_code == 0) "status fails without a session"
+        }}
         {name: "creds C12 (simulated): launcher in renew mode: protocol streams untouched, file granted read-only, supervisor ends with the agent", run: {|ctx|
             setup-helper $ctx [(creds-json 1 1hr)]
             let l = (launcher-fixture $ctx)
@@ -471,10 +489,18 @@ def cases []: nothing -> list<record> {
             expect ($args =~ '^run --profile dev-frontier --allow-cwd --read-file \S+/agent-creds/\d+/credentials\.json -- ') $"nono arguments: ($args)"
             wait-until "the supervisor to stop with the agent" {|| not ($ctx.home | path join ".local" "state" "agent-creds" | path exists) or ((ls ($ctx.home | path join ".local" "state" "agent-creds") | length) == 0) } 20sec
         }}
-        {name: "creds launcher: static mode (default) is unchanged, no supervisor, no extra grant", run: {|ctx|
+        {name: "creds launcher: without AGENT_RUN_CREDENTIALS the mode is renew", run: {|ctx|
             setup-helper $ctx [(creds-json 1 1hr)]
             let l = (launcher-fixture $ctx)
             let r = (run-launcher $ctx $l "dev-frontier" --stdin "hello\n")
+            expect ($r.exit_code == 0) $"launcher failed: ($r.stderr)"
+            expect ($r.stdout == "got:hello\ncreds-file:1\nstatic-key:\n") $"stdout: ($r.stdout | to json --raw)"
+            expect ((open --raw $l.nono_log) =~ "--read-file") "the default grants no credentials file"
+        }}
+        {name: "creds launcher: static mode (the rollback) is unchanged, no supervisor, no extra grant", run: {|ctx|
+            setup-helper $ctx [(creds-json 1 1hr)]
+            let l = (launcher-fixture $ctx)
+            let r = (run-launcher $ctx $l "dev-frontier" --env-extra {AGENT_RUN_CREDENTIALS: "static"} --stdin "hello\n")
             expect ($r.exit_code == 0) $"launcher failed: ($r.stderr)"
             expect ($r.stdout == "got:hello\ncreds-file:0\nstatic-key:AKIATEST1\n") $"stdout: ($r.stdout | to json --raw)"
             expect (not ((open --raw $l.nono_log) =~ 'read-file')) "static mode grants a file"

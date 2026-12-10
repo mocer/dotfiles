@@ -249,7 +249,14 @@ def "main status" []: nothing -> nothing {
     for d in (ls --full-paths $base | where type == dir | get name) {
         let pid = (try { $d | path basename | into int } catch { 0 })
         let expiry = (try { open ($d | path join "credentials.json") | get Expiration | into datetime } catch { null })
-        print -e $"session ($d | path basename): agent (if (pid-alive $pid) { 'running' } else { 'gone' }), expires (if $expiry == null { 'unknown' } else { $'($expiry) \(in ($expiry - (date now))\)' })"
+        let agent = (if (pid-alive $pid) { "running" } else { "gone" })
+        let expires = (if $expiry == null {
+            "unknown"
+        } else {
+            let left = ((($expiry - (date now)) / 1sec | math floor) * 1sec)
+            $"($expiry | date to-timezone local | format date '%H:%M:%S') \(in ($left)\)"
+        })
+        print -e $"session ($d | path basename): agent ($agent), expires ($expires)"
         let log = ($d | path join "supervisor.log")
         if ($log | path exists) { open --raw $log | lines | last 5 | each {|l| print -e $"  ($l)" } | ignore }
     }

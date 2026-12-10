@@ -7,11 +7,11 @@
   favour of that profile. The sandbox cannot read ~/.aws/config (credentials
   stay out), so agent-run.nu points AWS_CONFIG_FILE here instead. The profile of
   the same name has a credential_process with two sources, chosen by agent-run.nu:
-  - AGENT_AWS_CREDENTIALS_FILE set (AGENT_RUN_CREDENTIALS=renew): print that
+  - AGENT_AWS_CREDENTIALS_FILE set (the default, AGENT_RUN_CREDENTIALS=renew): print that
     file. It is read-only for the sandbox and replaced atomically outside it by
     agent-creds.nu, so Claude Code, which runs credential_process again shortly
     before the credentials expire, gets the renewed ones in the same session.
-  - otherwise (default, static): print the AWS_* variables agent-run.nu passed
+  - otherwise (AGENT_RUN_CREDENTIALS=static, the rollback): print the AWS_* variables agent-run.nu passed
     in, which stay the same until they expire; then start a new thread.
   Nothing secret is written to this file.
 
