@@ -19,6 +19,10 @@ use std/util "path add"
 # AWS profile whose credential_process feeds profile dev-frontier.
 const AWS_PROFILE_FRONTIER = "claude-code"
 
+# Credential helper work (parsing ~/.aws/config, running it, renewal) is in this
+# sibling script, run as a subprocess: its output is read in memory.
+const CREDS_SCRIPT = (path self | path dirname | path join "agent-creds.nu")
+
 def --wrapped main [
     profile: string      # nono profile name
     ...command: string   # command and arguments of the agent
@@ -98,11 +102,25 @@ def --wrapped main [
 
     # Fail closed: when the credentials cannot be refreshed, nothing starts.
     # A profile may also be given as a file path: its name is the file stem.
+    #
+    # AGENT_RUN_CREDENTIALS selects how they reach the sandbox:
+    #   static (default): environment variables, valid until they expire.
+    #   renew: a read-only credentials file kept fresh by a background supervisor
+    #          that stops with the agent (agent-creds.nu). Unset it to go back.
+    let mode = ($env.AGENT_RUN_CREDENTIALS? | default "static")
+    if $mode not-in ["static" "renew"] {
+        error make {msg: $"agent-run.nu: AGENT_RUN_CREDENTIALS is '($mode)': use static or renew"}
+    }
+    mut grants = []
     if ($profile | path parse | get stem) == "dev-frontier" {
-        load-aws-credentials $AWS_PROFILE_FRONTIER
+        if $mode == "renew" {
+            $grants = ["--read-file" (start-credential-renewal $AWS_PROFILE_FRONTIER)]
+        } else {
+            load-aws-credentials $AWS_PROFILE_FRONTIER
+        }
     }
 
-    exec nono run --profile $profile --allow-cwd -- ...$command
+    exec nono run --profile $profile --allow-cwd ...$grants -- ...$command
 }
 
 # Build environment of every sandboxed agent, as a record (nothing is created or
@@ -187,70 +205,56 @@ def path-inside [dir: string, project: string]: nothing -> bool {
     ($d | length) >= ($p | length) and ($d | first ($p | length)) == $p
 }
 
-# Run the credential_process of an AWS profile here, outside the sandbox, and put
-# the short-lived credentials in the environment of the process started next.
-# The helper's state (refresh token, config) stays unreadable inside the sandbox.
-# The helper's output is never printed: only the expiry goes to stderr.
-def --env load-aws-credentials [aws_profile: string]: nothing -> nothing {
-    let config = ($nu.home-dir | path join ".aws" "config")
-    if not ($config | path exists) {
-        error make {msg: $"agent-run.nu: ($config) not found"}
+# Run agent-creds.nu (outside the sandbox) and return its stdout; its stderr is
+# passed on to ours (the expiry line), and a failure stops the launcher.
+def creds-script [...args: string]: nothing -> string {
+    let r = (do { ^$nu.current-exe --no-config-file $CREDS_SCRIPT ...$args } | complete)
+    if $r.exit_code != 0 {
+        error make {msg: ($r.stderr | ansi strip | str trim | default "agent-creds.nu failed")}
     }
-    # Nushell has no INI parser: read the `key = value` lines of the profile section.
-    let lines = (open --raw $config | lines | str trim)
-    let start = ($lines | enumerate | where item == $"[profile ($aws_profile)]" | get -o 0.index)
-    if $start == null {
-        error make {msg: $"agent-run.nu: no [profile ($aws_profile)] in ($config)"}
-    }
-    let section = (
-        $lines
-        | skip ($start + 1)
-        | take while {|l| not ($l | str starts-with "[") }
-        | parse --regex '^(?<key>[^#;=\s]+)\s*=\s*(?<value>.*)$'
-        | reduce --fold {} {|row, acc| $acc | upsert $row.key $row.value }
-    )
-    if ($section.credential_process? | default "" | is-empty) {
-        error make {msg: $"agent-run.nu: no credential_process for AWS profile ($aws_profile) in ($config)"}
-    }
+    if ($r.stderr | is-not-empty) { print -e ($r.stderr | str trim --right) }
+    $r.stdout
+}
 
-    let region = ($section.region? | default "")
-    if ($region | is-empty) {
-        error make {msg: $"agent-run.nu: no region for AWS profile ($aws_profile) in ($config)"}
-    }
-
-    # Command words: a double-quoted word may contain spaces.
-    let words = (
-        $section.credential_process
-        | parse --regex '"(?<quoted>[^"]*)"|(?<plain>\S+)'
-        | each {|w| if ($w.quoted | is-not-empty) { $w.quoted } else { $w.plain } }
-    )
-    let result = (do { ^($words | first) ...($words | skip 1) } | complete)
-    if $result.exit_code != 0 {
-        let hint = ($result.stderr | ansi strip | lines | where {|l| $l | is-not-empty } | last 3 | str join " / ")
-        error make {msg: $"agent-run.nu: credential helper failed \(exit ($result.exit_code)\), nothing started. ($hint)"}
-    }
-
-    let creds = (try { $result.stdout | from json } catch { null })
-    let needed = ["AccessKeyId" "SecretAccessKey" "SessionToken" "Expiration"]
-    if $creds == null or ($needed | any {|k| ($creds | get -o $k | default "" | is-empty) }) {
-        error make {msg: "agent-run.nu: the credential helper returned no usable credentials, nothing started"}
-    }
-
-    $env.AWS_ACCESS_KEY_ID = $creds.AccessKeyId
-    $env.AWS_SECRET_ACCESS_KEY = $creds.SecretAccessKey
-    $env.AWS_SESSION_TOKEN = $creds.SessionToken
-    $env.AWS_REGION = $region
-    $env.AWS_CREDENTIAL_EXPIRATION = $creds.Expiration
-
-    # ~/.claude/settings.json sets AWS_PROFILE, which beats the static keys above,
-    # and the sandbox cannot read ~/.aws. A secret-free config of the same profile
-    # name (chezmoi: dot_config/nono/aws-config.tmpl) turns the keys into that
-    # profile, so settings.json and claude-acp stay untouched.
+# ~/.claude/settings.json sets AWS_PROFILE, which beats the static keys, and the
+# sandbox cannot read ~/.aws. A secret-free config of the same profile name
+# (chezmoi: dot_config/nono/aws-config.tmpl) feeds that profile from the
+# environment (static) or from AGENT_AWS_CREDENTIALS_FILE (renew), so
+# settings.json and claude-acp stay untouched.
+def --env use-sandbox-aws-config [region: string]: nothing -> nothing {
     let aws_config = ($nu.home-dir | path join ".config" "nono" "aws-config")
     if not ($aws_config | path exists) {
         error make {msg: $"agent-run.nu: ($aws_config) not found \(chezmoi apply\), nothing started"}
     }
+    $env.AWS_REGION = $region
     $env.AWS_CONFIG_FILE = $aws_config
     $env.AWS_SHARED_CREDENTIALS_FILE = "/dev/null"
+}
+
+# Static mode: run the credential_process of an AWS profile here, outside the
+# sandbox, and put the short-lived credentials in the environment of the process
+# started next. The helper's state (refresh token, config) stays unreadable inside
+# the sandbox. The helper's output is never printed: only the expiry goes to stderr.
+def --env load-aws-credentials [aws_profile: string]: nothing -> nothing {
+    let creds = (creds-script "fetch" $aws_profile | from json)
+    $env.AWS_ACCESS_KEY_ID = $creds.AccessKeyId
+    $env.AWS_SECRET_ACCESS_KEY = $creds.SecretAccessKey
+    $env.AWS_SESSION_TOKEN = $creds.SessionToken
+    $env.AWS_CREDENTIAL_EXPIRATION = $creds.Expiration
+    use-sandbox-aws-config $creds.Region
     print -e $"agent-run.nu: AWS credentials expire at ($creds.Expiration)"
+}
+
+# Renew mode: the first credentials come from `agent-creds.nu start` (nothing starts
+# when it fails), then a supervisor keeps the file fresh in the background until
+# this process (which becomes the agent through `exec`, same pid) is gone. The
+# supervisor has no stdin, stdout or stderr of ours: ACP and MCP speak over them.
+# Returns the credentials file, which the caller grants read-only to nono.
+def --env start-credential-renewal [aws_profile: string]: nothing -> string {
+    let pid = ($nu.pid | into string)
+    let session = (creds-script "start" $aws_profile $pid | from json)
+    ^sh -c 'exec "$0" --no-config-file "$1" supervise "$2" "$3" "$4" </dev/null >>"$2/supervisor.log" 2>&1 &' $nu.current-exe $CREDS_SCRIPT $session.dir $pid $aws_profile
+    $env.AGENT_AWS_CREDENTIALS_FILE = $session.file
+    use-sandbox-aws-config $session.region
+    $session.file
 }

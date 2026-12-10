@@ -15,6 +15,8 @@
 
 const ROOT = (path self | path dirname | path dirname)
 const LAUNCHER = ($ROOT | path join "dot_local" "bin" "executable_agent-run.nu")
+const CREDS = ($ROOT | path join "dot_local" "bin" "executable_agent-creds.nu")
+const AWS_CONFIG_TMPL = ($ROOT | path join "dot_config" "nono" "aws-config.tmpl")
 const FUNCTIONS = ($ROOT | path join ".chezmoitemplates" "nushell" "autoload" "functions.nu")
 
 def main [
@@ -54,6 +56,7 @@ def run-all [work: string, only: string]: nothing -> table {
     for case in (cases | where {|c| $c.name =~ $only }) {
         let ctx = (fixture $work $bin $case.name)
         let outcome = (try { do $case.run $ctx; null } catch {|e| $e.msg })
+        reap $ctx
         $results = ($results | append {name: $case.name, ok: ($outcome == null), detail: ($outcome | default "")})
     }
     $results
@@ -158,6 +161,128 @@ def has-row [rows: list<string>, pattern: string]: nothing -> bool {
     $rows | any {|r| $r =~ $pattern }
 }
 
+# ── Credential renewal (synthetic credentials only) ──────────────────
+
+# Synthetic credentials in the format of the helper. The values are recognisable so
+# a test can look for them in output that must not contain them.
+def creds-json [n: int, life: duration]: nothing -> string {
+    let expiration = ((date now) + $life | date to-timezone UTC | format date "%Y-%m-%dT%H:%M:%SZ")
+    {Version: 1, AccessKeyId: $"AKIATEST($n)", SecretAccessKey: $"SECRETTEST($n)", SessionToken: $"TOKENTEST($n)", Expiration: $expiration} | to json --raw
+}
+
+# A credential helper stub and ~/.aws/config of the fixture. Each call answers the
+# next response ("FAIL" exits 1, anything else is printed as it is); the last one is
+# repeated. The number of calls is in helper/queue/n.
+def setup-helper [ctx: record, responses: list<string>]: nothing -> nothing {
+    let dir = ($ctx.home | path join "helper")
+    let queue = ($dir | path join "queue")
+    mkdir $queue ($ctx.home | path join ".aws")
+    for r in ($responses | enumerate) { $r.item | save --force ($queue | path join ($r.index + 1 | into string)) }
+    $responses | last | save --force ($queue | path join "last")
+    "#!/bin/sh\nq=\"$(dirname \"$0\")/queue\"\nn=$(cat \"$q/n\" 2>/dev/null || echo 0)\nn=$((n+1))\necho $n > \"$q/n\"\nf=\"$q/$n\"\n[ -f \"$f\" ] || f=\"$q/last\"\nif [ \"$(cat \"$f\")\" = FAIL ]; then echo 'synthetic helper failure: refresh token expired' >&2; exit 1; fi\ncat \"$f\"\n"
+    | save --force ($dir | path join "helper.sh")
+    ^chmod +x ($dir | path join "helper.sh")
+    $"[profile claude-code]\nregion = eu-central-1\ncredential_process = ($dir)/helper.sh\n" | save --force ($ctx.home | path join ".aws" "config")
+}
+
+def helper-calls [ctx: record]: nothing -> int {
+    let n = ($ctx.home | path join "helper" "queue" "n")
+    if ($n | path exists) { open --raw $n | str trim | into int } else { 0 }
+}
+
+def run-creds [ctx: record, ...args: string]: nothing -> record {
+    with-env {HOME: $ctx.home} { ^nu --no-config-file $CREDS ...$args | complete }
+}
+
+# Start a command in the background (no stdin, output to <home>/bg.log) and return
+# its pid. `reap` kills what a case left running.
+def spawn-bg [ctx: record, cmd: string]: nothing -> int {
+    let pid = (with-env {HOME: $ctx.home} {
+        ^sh -c $"($cmd) </dev/null >>'($ctx.home)/bg.log' 2>&1 & echo $!" | str trim | into int
+    })
+    $"($pid)\n" | save --append ($ctx.home | path join "pids")
+    $pid
+}
+
+def reap [ctx: record]: nothing -> nothing {
+    let pids = ($ctx.home | path join "pids")
+    if ($pids | path exists) {
+        for p in (open --raw $pids | lines | where {|l| $l | is-not-empty }) { do { ^kill -9 $p } | complete | ignore }
+    }
+}
+
+def alive [pid: int]: nothing -> bool {
+    (do { ^kill -0 ($pid | into string) } | complete | get exit_code) == 0
+}
+
+def wait-until [what: string, cond: closure, timeout: duration = 15sec]: nothing -> any {
+    let end = ((date now) + $timeout)
+    while (date now) < $end {
+        if (do $cond) { return }
+        sleep 100ms
+    }
+    error make {msg: $"timeout waiting for: ($what)"}
+}
+
+# The agent of a test: a process that lives until reaped.
+def fake-agent [ctx: record]: nothing -> int { spawn-bg $ctx "exec sleep 300" }
+
+def session-dir [ctx: record, pid: int]: nothing -> string {
+    $ctx.home | path join ".local" "state" "agent-creds" ($pid | into string)
+}
+
+def cred-file [ctx: record, pid: int]: nothing -> string { (session-dir $ctx $pid) | path join "credentials.json" }
+
+# Key id in the credentials file of a session, or "" while it is unreadable.
+def current-key [ctx: record, pid: int]: nothing -> string {
+    try { open (cred-file $ctx $pid) | get AccessKeyId } catch { "" }
+}
+
+def mode-of [path: string]: nothing -> string {
+    let r = (do { ^stat -f %Lp $path } | complete)
+    if $r.exit_code == 0 { $r.stdout | str trim } else { ^stat -c %a $path | str trim }
+}
+
+# The launcher and its sibling script under the names they have once installed, a
+# `nono` stub (logs its arguments, then runs the command after `--`: no sandbox)
+# and an agent that echoes one line of stdin and reports which credentials it got.
+# The rendered AWS config uses the real credential_process line of the template.
+def launcher-fixture [ctx: record]: nothing -> record {
+    let lbin = ($ctx.home | path join "lbin")
+    let stubs = ($ctx.home | path join "stubs")
+    let repo = ($ctx.home | path join "Repos" "h" "o" "p")
+    mkdir $lbin $stubs $repo ($ctx.home | path join ".config" "nono")
+    cp $LAUNCHER ($lbin | path join "agent-run.nu")
+    cp $CREDS ($lbin | path join "agent-creds.nu")
+    "#!/bin/sh\necho \"$@\" > \"$FAKE_NONO_LOG\"\nwhile [ \"$1\" != \"--\" ]; do shift; done\nshift\nexec \"$@\"\n" | save --force ($stubs | path join "nono")
+    "#!/bin/sh\nread l\necho \"got:$l\"\nn=0\nif [ -n \"$AGENT_AWS_CREDENTIALS_FILE\" ]; then\n  cp=\"$(sed -n 's/^credential_process = //p' \"$AWS_CONFIG_FILE\")\"\n  n=$(sh -c \"$cp\" | grep -c AKIATEST)\nfi\necho \"creds-file:$n\"\necho \"static-key:$AWS_ACCESS_KEY_ID\"\n" | save --force ($stubs | path join "agent.sh")
+    ^chmod +x ($stubs | path join "nono") ($stubs | path join "agent.sh")
+    let line = (open --raw $AWS_CONFIG_TMPL | lines | where {|l| $l starts-with "credential_process = " } | first)
+    $"[profile claude-code]\nregion = eu-central-1\n($line)\n" | save --force ($ctx.home | path join ".config" "nono" "aws-config")
+    {lbin: $lbin, stubs: $stubs, repo: $repo, nono_log: ($ctx.home | path join "nono.log")}
+}
+
+def run-launcher [ctx: record, l: record, profile: string, --env-extra: record = {}, --stdin: string = ""]: nothing -> record {
+    let vars = ({
+        HOME: $ctx.home
+        GHR_ROOT: ($ctx.home | path join "Repos")
+        # No sccache on the path: the launcher then never looks at the port of a real server.
+        PATH: $"($l.stubs):/usr/bin:/bin"
+        FAKE_NONO_LOG: $l.nono_log
+        AWS_ACCESS_KEY_ID: ""
+        AGENT_AWS_CREDENTIALS_FILE: ""
+    } | merge $env_extra)
+    with-env $vars {
+        cd $l.repo
+        $stdin | ^env -u NONO_CAP_FILE $nu.current-exe --no-config-file ($l.lbin | path join "agent-run.nu") $profile ($l.stubs | path join "agent.sh") | complete
+    }
+}
+
+def start-supervisor [ctx: record, pid: int, ...flags: string]: nothing -> int {
+    let dir = (session-dir $ctx $pid)
+    spawn-bg $ctx $"exec '($nu.current-exe)' --no-config-file '($CREDS)' supervise '($dir)' ($pid) claude-code ($flags | str join ' ')"
+}
+
 # ── Cases ────────────────────────────────────────────────────────────
 
 def cases []: nothing -> list<record> {
@@ -204,6 +329,191 @@ def cases []: nothing -> list<record> {
             expect ($agent.SCCACHE_DIR != "/h/.cache/sccache" and $agent.CARGO_TARGET_DIR != "/h/.cargo/target") "agent shares a directory"
             expect ($agent.SCCACHE_SERVER_PORT != "4226") "agent shares the interactive port"
             expect (($agent | columns | where {|c| $c =~ '^SCCACHE' } | sort) == ["SCCACHE_CACHE_SIZE" "SCCACHE_DIR" "SCCACHE_IDLE_TIMEOUT" "SCCACHE_SERVER_PORT"]) "unexpected SCCACHE variables"
+        }}
+
+        # credential renewal: synthetic credentials, fake agent, no sandbox, no AWS ---
+        {name: "creds C1: first credentials are published (file 600, directory 700) and nothing is printed", run: {|ctx|
+            setup-helper $ctx [(creds-json 1 1hr)]
+            let agent = (fake-agent $ctx)
+            let r = (run-creds $ctx start claude-code ($agent | into string))
+            expect ($r.exit_code == 0) $"start failed: ($r.stderr)"
+            let secrets = '(AKIATEST|SECRETTEST|TOKENTEST)'
+            expect (not (($r.stdout + $r.stderr) =~ $secrets)) "start printed a credential"
+            let file = (cred-file $ctx $agent)
+            expect (($r.stdout | from json | get file) == $file) "the file path is not reported"
+            expect ((mode-of $file) == "600") $"file mode is (mode-of $file)"
+            expect ((mode-of (session-dir $ctx $agent)) == "700") "directory mode is not 700"
+            let doc = (open --raw $file | from json)
+            expect ($doc.Version == 1 and $doc.AccessKeyId == "AKIATEST1") "the file does not hold the credentials"
+            expect (($doc | columns | sort) == ["AccessKeyId" "Expiration" "SecretAccessKey" "SessionToken" "Version"]) "unexpected fields in the file"
+        }}
+        {name: "creds C2/C7: the helper fails (refresh token unavailable): controlled failure, nothing created", run: {|ctx|
+            setup-helper $ctx ["FAIL"]
+            let agent = (fake-agent $ctx)
+            let r = (run-creds $ctx start claude-code ($agent | into string))
+            expect ($r.exit_code == 1) $"exit code is ($r.exit_code)"
+            expect ($r.stderr =~ 'credential helper failed') "no explanation"
+            expect ($r.stderr =~ 'refresh token expired') "the helper's own message is not shown"
+            expect (not ($ctx.home | path join ".local" "state" "agent-creds" | path exists)) "a session was created"
+        }}
+        {name: "creds C3: unusable helper output (not JSON, missing field, bad or past Expiration): nothing starts", run: {|ctx|
+            let agent = (fake-agent $ctx)
+            let bad = [
+                "this is not json"
+                ((creds-json 1 1hr | from json | reject SessionToken) | to json --raw)
+                ((creds-json 1 1hr | from json | upsert Expiration "tomorrow-ish") | to json --raw)
+                (creds-json 1 (-1min))
+            ]
+            for text in $bad {
+                setup-helper $ctx [$text]
+                let r = (run-creds $ctx start claude-code ($agent | into string))
+                expect ($r.exit_code == 1) $"exit ($r.exit_code) for: ($text | str substring 0..20)"
+                expect (not (($r.stdout + $r.stderr) =~ 'SECRETTEST|TOKENTEST')) "a credential was printed"
+                expect (not (session-dir $ctx $agent | path exists)) "a session was created"
+            }
+        }}
+        {name: "creds C4: renewal is scheduled from the Expiration, before it", run: {|ctx|
+            # Expires in 8 s, lead 5 s: due after about 3 s, and well before 8 s.
+            setup-helper $ctx [(creds-json 1 8sec) (creds-json 2 1hr)]
+            let agent = (fake-agent $ctx)
+            expect ((run-creds $ctx start claude-code ($agent | into string)).exit_code == 0) "start failed"
+            let t0 = (date now)
+            start-supervisor $ctx $agent "--lead" "5sec" "--step" "100ms" | ignore
+            wait-until "the second credentials" {|| (current-key $ctx $agent) == "AKIATEST2" } 7sec
+            let took = ((date now) - $t0)
+            expect ($took > 1.5sec) $"renewed after ($took): not scheduled by the Expiration"
+            expect ($took < 7sec) $"renewed after ($took): not before the expiry"
+            expect ((helper-calls $ctx) == 2) $"helper called ((helper-calls $ctx)) times"
+        }}
+        {name: "creds C5: the file is replaced atomically (always complete JSON while it is renewed)", run: {|ctx|
+            # Lead longer than any validity: always due, one renewal every ~step.
+            let responses = (1..120 | each {|n| creds-json $n (59min + ($n * 1sec)) })
+            setup-helper $ctx $responses
+            let agent = (fake-agent $ctx)
+            expect ((run-creds $ctx start claude-code ($agent | into string)).exit_code == 0) "start failed"
+            start-supervisor $ctx $agent "--lead" "2hr" "--step" "50ms" | ignore
+            wait-until "the first renewal" {|| (current-key $ctx $agent) != "AKIATEST1" } 10sec
+            let file = (cred-file $ctx $agent)
+            let reads = (1..300 | each {|_|
+                sleep 10ms
+                try {
+                    let d = (open --raw $file | from json)
+                    if $d.SessionToken == null or $d.Expiration == null { "" } else { $d.AccessKeyId }
+                } catch { "" }
+            })
+            let broken = ($reads | where {|k| $k == "" } | length)
+            expect ($broken == 0) $"($broken) reads saw a missing or partial file"
+            expect (($reads | uniq | length) > 2) "the file was not replaced during the reads"
+        }}
+        {name: "creds C6: temporary helper failures are retried and the file is never corrupted", run: {|ctx|
+            setup-helper $ctx [(creds-json 1 6sec) "FAIL" "FAIL" (creds-json 4 1hr)]
+            let agent = (fake-agent $ctx)
+            expect ((run-creds $ctx start claude-code ($agent | into string)).exit_code == 0) "start failed"
+            let before = (open --raw (cred-file $ctx $agent))
+            start-supervisor $ctx $agent "--lead" "5sec" "--step" "50ms" "--backoff" "300ms" | ignore
+            mut seen_bad = false
+            let end = ((date now) + 12sec)
+            while (current-key $ctx $agent) != "AKIATEST4" and (date now) < $end {
+                if (try { open --raw (cred-file $ctx $agent) | from json | get AccessKeyId; false } catch { true }) { $seen_bad = true }
+                sleep 50ms
+            }
+            expect (not $seen_bad) "the file was unreadable during the failures"
+            expect ((current-key $ctx $agent) == "AKIATEST4") "the supervisor did not recover"
+            expect ((helper-calls $ctx) == 4) $"helper called ((helper-calls $ctx)) times: failures not retried once each"
+            expect ($before =~ 'AKIATEST1') "fixture"
+        }}
+        {name: "creds C6: retries are bounded: the supervisor gives up and leaves no credentials", run: {|ctx|
+            setup-helper $ctx [(creds-json 1 6sec) "FAIL"]
+            let agent = (fake-agent $ctx)
+            expect ((run-creds $ctx start claude-code ($agent | into string)).exit_code == 0) "start failed"
+            let sup = (start-supervisor $ctx $agent "--lead" "5sec" "--step" "50ms" "--backoff" "100ms" "--attempts" "3")
+            wait-until "the supervisor to stop" {|| not (alive $sup) } 15sec
+            expect ((helper-calls $ctx) == 4) $"helper called ((helper-calls $ctx)) times, expected 1 start + 3 attempts"
+            expect (not (session-dir $ctx $agent | path exists)) "credentials were left behind"
+        }}
+        {name: "creds C8: the supervisor stops, and removes the credentials, when the agent ends", run: {|ctx|
+            setup-helper $ctx [(creds-json 1 1hr)]
+            let agent = (fake-agent $ctx)
+            expect ((run-creds $ctx start claude-code ($agent | into string)).exit_code == 0) "start failed"
+            let sup = (start-supervisor $ctx $agent "--step" "100ms")
+            sleep 500ms
+            expect (alive $sup) "the supervisor is not running"
+            ^kill $agent
+            wait-until "the supervisor to stop" {|| not (alive $sup) } 10sec
+            expect (not (session-dir $ctx $agent | path exists)) "credentials were left behind"
+            expect ((helper-calls $ctx) == 1) "the helper ran again for nothing"
+        }}
+        {name: "creds C9: after a kill -9 of agent and supervisor the next start removes the credentials; they expire on their own", run: {|ctx|
+            setup-helper $ctx [(creds-json 1 1hr)]
+            let agent = (fake-agent $ctx)
+            expect ((run-creds $ctx start claude-code ($agent | into string)).exit_code == 0) "start failed"
+            let sup = (start-supervisor $ctx $agent "--step" "100ms")
+            sleep 300ms
+            ^kill -9 $sup $agent
+            sleep 300ms
+            expect ((cred-file $ctx $agent | path exists)) "fixture: nothing left to clean (expected after kill -9)"
+            # What stays is bounded by the Expiration the helper gave.
+            expect ((open (cred-file $ctx $agent) | get Expiration | into datetime) < ((date now) + 61min)) "the leftover outlives the helper's expiry"
+            let next = (fake-agent $ctx)
+            expect ((run-creds $ctx start claude-code ($next | into string)).exit_code == 0) "second start failed"
+            expect (not (session-dir $ctx $agent | path exists)) "the stale session was not removed"
+            expect ((cred-file $ctx $next | path exists)) "the new session is missing"
+        }}
+        {name: "creds C12 (simulated): launcher in renew mode: protocol streams untouched, file granted read-only, supervisor ends with the agent", run: {|ctx|
+            setup-helper $ctx [(creds-json 1 1hr)]
+            let l = (launcher-fixture $ctx)
+            let r = (run-launcher $ctx $l "dev-frontier" --env-extra {AGENT_RUN_CREDENTIALS: "renew"} --stdin "hello\n")
+            expect ($r.exit_code == 0) $"launcher failed: ($r.stderr)"
+            # stdin reached the agent and stdout is only what the agent wrote.
+            expect ($r.stdout == "got:hello\ncreds-file:1\nstatic-key:\n") $"stdout is not clean: ($r.stdout | to json --raw)"
+            expect (not (($r.stdout + $r.stderr) =~ 'SECRETTEST|TOKENTEST')) "a credential was printed"
+            let args = (open --raw $l.nono_log | str trim)
+            expect ($args =~ '^run --profile dev-frontier --allow-cwd --read-file \S+/agent-creds/\d+/credentials\.json -- ') $"nono arguments: ($args)"
+            wait-until "the supervisor to stop with the agent" {|| not ($ctx.home | path join ".local" "state" "agent-creds" | path exists) or ((ls ($ctx.home | path join ".local" "state" "agent-creds") | length) == 0) } 20sec
+        }}
+        {name: "creds launcher: static mode (default) is unchanged, no supervisor, no extra grant", run: {|ctx|
+            setup-helper $ctx [(creds-json 1 1hr)]
+            let l = (launcher-fixture $ctx)
+            let r = (run-launcher $ctx $l "dev-frontier" --stdin "hello\n")
+            expect ($r.exit_code == 0) $"launcher failed: ($r.stderr)"
+            expect ($r.stdout == "got:hello\ncreds-file:0\nstatic-key:AKIATEST1\n") $"stdout: ($r.stdout | to json --raw)"
+            expect (not ((open --raw $l.nono_log) =~ 'read-file')) "static mode grants a file"
+            expect (not ($ctx.home | path join ".local" "state" "agent-creds" | path exists)) "static mode created a session"
+        }}
+        {name: "creds launcher: a helper failure or an unknown mode stops it before nono", run: {|ctx|
+            setup-helper $ctx ["FAIL"]
+            let l = (launcher-fixture $ctx)
+            for mode in ["static" "renew"] {
+                let r = (run-launcher $ctx $l "dev-frontier" --env-extra {AGENT_RUN_CREDENTIALS: $mode})
+                expect ($r.exit_code != 0) $"($mode): the launcher started"
+                expect ($r.stderr =~ 'refresh token expired') $"($mode): no explanation: ($r.stderr)"
+                expect (not ($l.nono_log | path exists)) $"($mode): nono was started"
+            }
+            let r = (run-launcher $ctx $l "dev-frontier" --env-extra {AGENT_RUN_CREDENTIALS: "bogus"})
+            expect ($r.exit_code != 0 and ($r.stderr =~ 'static or renew')) "an unknown mode is accepted"
+            expect (not ($l.nono_log | path exists)) "nono was started with an unknown mode"
+        }}
+        {name: "creds launcher: other profiles do not touch credentials; the nested NONO_CAP_FILE path runs the command directly", run: {|ctx|
+            setup-helper $ctx ["FAIL"]
+            let l = (launcher-fixture $ctx)
+            let r = (run-launcher $ctx $l "dev-tools" --env-extra {AGENT_RUN_CREDENTIALS: "renew"} --stdin "hello\n")
+            expect ($r.exit_code == 0) $"dev-tools failed: ($r.stderr)"
+            expect ((helper-calls $ctx) == 0) "the helper ran for another profile"
+            let text = (open --raw ($ROOT | path join "dot_local" "bin" "executable_agent-run.nu"))
+            expect ($text =~ '(?s)NONO_CAP_FILE.*exec \(\$command \| first\).*start-credential-renewal') "the nested branch must run before any credential work"
+        }}
+        {name: "creds config: credential_process prints the file in renew mode, the variables in static mode, fails without either", run: {|ctx|
+            let line = (open --raw $AWS_CONFIG_TMPL | lines | where {|l| $l starts-with "credential_process = " } | first | str replace "credential_process = " "")
+            let run = {|vars| with-env $vars { ^sh -c $line | complete } }
+            let file = ($ctx.home | path join "creds.json")
+            creds-json 7 1hr | save --force $file
+            let renew = (do $run {AGENT_AWS_CREDENTIALS_FILE: $file})
+            expect ($renew.exit_code == 0 and ($renew.stdout | from json | get AccessKeyId) == "AKIATEST7") "renew mode does not print the file"
+            let static = (do $run {AGENT_AWS_CREDENTIALS_FILE: "", AWS_ACCESS_KEY_ID: "AKIATEST8", AWS_SECRET_ACCESS_KEY: "s", AWS_SESSION_TOKEN: "t", AWS_CREDENTIAL_EXPIRATION: "2030-01-01T00:00:00Z"})
+            expect ($static.exit_code == 0 and ($static.stdout | from json | get AccessKeyId) == "AKIATEST8") "static mode changed"
+            let missing = (do $run {AGENT_AWS_CREDENTIALS_FILE: ($ctx.home | path join "gone.json")})
+            expect ($missing.exit_code != 0) "a missing file is not an error"
+            expect (not ((open --raw $AWS_CONFIG_TMPL) =~ 'AKIA[0-9A-Z]{12}|ASIA[0-9A-Z]{12}')) "an access key in the template"
         }}
 
         # agent-audit: baseline ---------------------------------------------
