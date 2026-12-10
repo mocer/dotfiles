@@ -410,9 +410,12 @@ launcher therefore passes a file instead of variables:
   file with a rename. If the helper returns the same credentials it polls every
   30 s; on errors it retries with a growing delay, six times at most, and gives up
   (exit 1, directory removed) when the credentials have been expired for 2 minutes.
-- The supervisor stops, and removes the directory, when the agent ends (it watches
-  the pid that `exec` keeps). After `kill -9` of both, the file stays until its own
-  `Expiration` and the next start deletes it.
+- The supervisor stops when the agent ends (it watches the pid that `exec` keeps)
+  and removes the directory. When Zed ends the agent it also kills the supervisor
+  before it can clean up (seen with Zed): the directory stays, `status` shows the
+  agent as gone, and the file is usable only until its own `Expiration` (at most
+  an hour; mode 600 in a mode 700 directory, granted to no sandbox). The next start
+  deletes it.
 - The AWS config (`aws-config`) reads the file through
   `AGENT_AWS_CREDENTIALS_FILE`; without that variable it behaves as before.
 - Only temporary credentials cross the boundary; the refresh token, `~/.aws` and
@@ -420,7 +423,10 @@ launcher therefore passes a file instead of variables:
   file) has times, expiries and exit codes, never credentials.
 
 Diagnose without secrets: `nu --no-config-file ~/.local/bin/agent-creds.nu status`
-(agent running or gone, expiry, last log lines). Back to the previous behaviour:
+(agent running or gone, expiry, last log lines). When a supervisor gives up (the
+helper keeps failing, for example when its sign-in expired) its log is kept in
+`~/.local/state/agent-creds/last-failure.log` (replaced by the next failure) and
+`status` shows its end. Back to the previous behaviour:
 set `AGENT_RUN_CREDENTIALS=static` (in the `env` of the Zed agent entry, or in the
 terminal that starts the launcher); nothing else changes.
 

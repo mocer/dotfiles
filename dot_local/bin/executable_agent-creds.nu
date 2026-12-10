@@ -113,6 +113,9 @@ def nap [total: duration, step: duration, pid: int]: nothing -> bool {
     pid-alive $pid
 }
 
+# A time for the log: local, short.
+def clock [t: datetime]: nothing -> string { $t | date to-timezone local | format date '%H:%M:%S' }
+
 def log-line [dir: string, msg: string]: nothing -> nothing {
     $"((date now) | format date '%Y-%m-%dT%H:%M:%S%z') ($msg)\n" | save --append ($dir | path join "supervisor.log")
 }
@@ -163,12 +166,12 @@ def supervise-loop [
         if $r.status == "renewed" {
             $errors = 0
             $stale_logged = false
-            log-line $dir $"renewed, new credentials expire at ($r.expiry)"
+            log-line $dir $"renewed, new credentials expire at (clock $r.expiry)"
             # Credentials that are due again at once (a short validity): do not spin.
             if not (nap $step $step $pid) { return "agent ended" }
         } else if $r.status == "unchanged" {
             if not $stale_logged {
-                log-line $dir $"helper returned the credentials it returned before \(expire at ($r.expiry)\), polling every ($poll)"
+                log-line $dir $"helper returned the credentials it returned before \(expire at (clock $r.expiry)\), polling every ($poll)"
                 $stale_logged = true
             }
             # The helper may renew only when the credentials are about to expire (or
@@ -233,8 +236,12 @@ def "main supervise" [
     log-line $dir $"supervisor started for agent ($pid)"
     let reason = (supervise-loop $dir $pid $aws_profile $lead $step $poll $backoff $attempts $grace)
     log-line $dir $"stopped: ($reason)"
-    # Usable credentials do not outlive the supervisor; the log is kept for `status`
-    # only while the agent runs, so it goes with the directory.
+    # Usable credentials do not outlive the supervisor, so the directory goes. The log
+    # has no secret: when the supervisor gave up, it is kept (one file, replaced by
+    # the next failure) so `status` can still tell why, after the thread is dead.
+    if $reason != "agent ended" {
+        cp $"($dir)/supervisor.log" ($dir | path dirname | path join "last-failure.log")
+    }
     rm --recursive --force $dir
     if $reason != "agent ended" {
         print -e $"agent-creds.nu: ($reason)"
@@ -259,5 +266,11 @@ def "main status" []: nothing -> nothing {
         print -e $"session ($d | path basename): agent ($agent), expires ($expires)"
         let log = ($d | path join "supervisor.log")
         if ($log | path exists) { open --raw $log | lines | last 5 | each {|l| print -e $"  ($l)" } | ignore }
+    }
+    let failure = ($base | path join "last-failure.log")
+    if ($failure | path exists) {
+        let when = (ls $failure | get 0.modified | date to-timezone local | format date "%Y-%m-%d %H:%M:%S")
+        print -e $"last failure \(a supervisor gave up, ($when)\):"
+        open --raw $failure | lines | last 8 | each {|l| print -e $"  ($l)" } | ignore
     }
 }

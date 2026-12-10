@@ -434,6 +434,13 @@ def cases []: nothing -> list<record> {
             wait-until "the supervisor to stop" {|| not (alive $sup) } 15sec
             expect ((helper-calls $ctx) == 4) $"helper called ((helper-calls $ctx)) times, expected 1 start + 3 attempts"
             expect (not (session-dir $ctx $agent | path exists)) "credentials were left behind"
+            # The reason survives the directory, without a credential, and status shows it.
+            let kept = ($ctx.home | path join ".local" "state" "agent-creds" "last-failure.log")
+            expect ($kept | path exists) "the log of the failure was not kept"
+            expect ((open --raw $kept) =~ "gave up after 3") "the reason is not in the kept log"
+            let s = (run-creds $ctx status)
+            expect ($s.stderr =~ "last failure" and $s.stderr =~ "refresh token expired") $"status does not show it: ($s.stderr)"
+            expect (not (((open --raw $kept) + $s.stderr) =~ "AKIATEST|SECRETTEST|TOKENTEST")) "a credential in the failure log"
         }}
         {name: "creds C8: the supervisor stops, and removes the credentials, when the agent ends", run: {|ctx|
             setup-helper $ctx [(creds-json 1 1hr)]
