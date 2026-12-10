@@ -8,12 +8,35 @@
   Profile "poste" enables: GitHub Enterprise Copilot, Claude Agent (ACP) and the
   native Bedrock provider. Bedrock blocks are rendered only when all ARNs exist.
 
+  With nushell_mcp (.chezmoidata.toml) the agent also gets a Nushell MCP server
+  (context_servers: stdio, command/args/env at the top level of the entry).
+  On macOS and Linux it starts through agent-run.nu (nono profile dev-tools: dev-base
+  with the network blocked), so it runs inside the kernel sandbox. Windows has no
+  nono: direct start.
+
+  Which Claude entry on which OS (agent_servers):
+  - macOS, Linux: only "Claude (nono)" (type "custom"): the Claude Code adapter
+    through agent-run.nu with profile dev-frontier. The adapter is the mise-managed
+    github:agentclientprotocol/claude-agent-acp (stable link in ~/.local/bin, same
+    version as the registry entry of claude-acp). There is no claude-acp entry here:
+    it would run Claude Code without sandbox.
+  - Windows: only claude-acp (registry). There is no nono, and without it profile
+    poste would have no Claude.
+
+  Zed hands its context servers to the ACP agent, which starts them itself. So
+  Claude's Nushell MCP server runs INSIDE dev-frontier: the launcher sees
+  NONO_CAP_FILE, checks that home is unreadable and execs the command directly
+  (nono cannot nest). The dev-tools instance is the one Zed starts for its own
+  agent.
+
   Zed rewrites this file when settings are changed from the UI: run
   `chezmoi diff` and bring the changes back into this template.
 */ -}}
 {{- $poste := has "poste" .profiles -}}
 {{- $b := .bedrock -}}
 {{- $nuPaths := includeTemplate "nu-paths" . | fromJson -}}
+{{- $mcpHome := joinPath .chezmoi.homeDir ".cache" "agent-tmp" "nu-mcp" -}}
+{{- $miseHome := joinPath .chezmoi.homeDir ".local" "share" "mise" -}}
 {{- $bedrock := and $poste (get $b "opus_arn") (get $b "sonnet_arn") (get $b "haiku_arn") -}}
 // Zed settings — managed by chezmoi: edit .chezmoitemplates/zed/settings.json.
 //
@@ -25,18 +48,66 @@
 {{- if $bedrock }}
   // Claude Code through ACP: reads ~/.claude/settings.json (Bedrock + ARNs).
   "agent_servers": {
+{{- if eq .chezmoi.os "windows" }}
     "claude-acp": {
       "default_config_options": {
         "model": {{ $b.default_model | toJson }}
       },
       "type": "registry",
     },
+{{- else }}
+    // Claude Code adapter inside the nono sandbox. The launcher refreshes the
+    // Bedrock credentials outside it and passes them in; the Bedrock settings come
+    // from ~/.claude/settings.json.
+    "Claude (nono)": {
+      "type": "custom",
+      "command": {{ $nuPaths.nu | toJson }},
+      "args": ["--no-config-file", {{ joinPath .chezmoi.homeDir ".local" "bin" "agent-run.nu" | toJson }}, "dev-frontier", {{ joinPath .chezmoi.homeDir ".local" "bin" "claude-agent-acp" | toJson }}],
+      "env": {},
+      "default_config_options": {
+        "model": {{ $b.default_model | toJson }}
+      },
+    },
+{{- end }}
   },
 {{- end }}
 {{- if $poste }}
   "copilot": {
     "enterprise_uri": "https://posteitaliane.ghe.com",
   },
+{{- end }}
+{{- if and $poste .nushell_mcp }}
+  // Nushell MCP server (stdio). mcp.nu keeps config.nu out: stdout is the channel.
+{{- if ne .chezmoi.os "windows" }}
+  // `nu --mcp` loads the user and vendor autoload directories even with --config
+  // (interactive commands, shell hooks), unlike `nu -c`. --config-home and
+  // XDG_DATA_HOME point both at one empty directory (created by agent-run.nu), so
+  // only mcp.nu and the agent-tools module load. `just check-mcp` verifies it.
+  // mise derives its data directory from XDG_DATA_HOME too: without MISE_DATA_DIR
+  // every mise shim (the launcher's nono, and rg, just, ... inside the server)
+  // looks for its install in the empty directory and fails.
+  // Started through the nono launcher (profile dev-tools): this is the instance Zed
+  // starts for its own agent. Claude's copy of this server is started by the agent
+  // inside dev-frontier, where the launcher execs it directly (see the header).
+  // agent-run.nu grants the working directory of this process read-write; nono
+  // refuses a directory that contains protected state, so a home-directory cwd
+  // fails closed.
+  "context_servers": {
+    "nushell": {
+      "command": {{ $nuPaths.nu | toJson }},
+      "args": ["--no-config-file", {{ joinPath .chezmoi.homeDir ".local" "bin" "agent-run.nu" | toJson }}, "dev-tools", {{ $nuPaths.nu | toJson }}, "--config", {{ $nuPaths.mcp | toJson }}, "--config-home", {{ $mcpHome | toJson }}, "--mcp"],
+      "env": { "XDG_DATA_HOME": {{ $mcpHome | toJson }}, "MISE_DATA_DIR": {{ $miseHome | toJson }} },
+    },
+  },
+{{- else }}
+  "context_servers": {
+    "nushell": {
+      "command": {{ $nuPaths.nu | toJson }},
+      "args": ["--config", {{ $nuPaths.mcp | toJson }}, "--mcp"],
+      "env": {},
+    },
+  },
+{{- end }}
 {{- end }}
   "terminal": {
     "shell": {
@@ -57,7 +128,7 @@
     "default_model": {
       "provider": "amazon-bedrock",
       "model": {{ $b.sonnet_arn | toJson }},
-      "enable_thinking": false,
+      "enable_thinking": true,
     },
 {{- end }}
     "dock": "right",

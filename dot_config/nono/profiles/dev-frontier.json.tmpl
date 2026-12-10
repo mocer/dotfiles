@@ -1,0 +1,63 @@
+{{- /*
+  nono profile "dev-frontier": Claude Code on Amazon Bedrock (profile "poste" only).
+  Rendered on macOS and Linux. Validate with `nono profile validate dev-frontier`.
+
+  Standalone on purpose: it extends only dev-base. The registry profile
+  nolabs-ai/claude grants the macOS Keychains, ~/Library/Preferences, all of
+  ~/.cache and ~/Library/Caches and LaunchServices, and a child profile cannot
+  remove inherited grants. Every grant below was found by running Claude Code
+  (claude -p with Bash and Write) and reading the sandbox denials: nothing else
+  was denied, so nothing else is granted.
+
+  On top of dev-base (repository, toolchains, agent-only caches, no secrets):
+  - ~/.claude (read-write): Claude's state: settings.json, CLAUDE.md, skills,
+    sessions, projects (history) and the aws_auth_refresh state file.
+  - ~/.claude.json (file, read-write): Claude's global state; it stats it dozens
+    of times per run. In `claude -p` runs it was never written.
+  - ~/.config/nono/aws-config (file, read): secret-free AWS config with the same
+    profile name as ~/.claude/settings.json; see dot_config/nono/aws-config.tmpl.
+  - network allow_domain, through nono's proxy: bedrock-runtime (inference),
+    bedrock and sts (Claude calls them at startup; denied, it still answers but
+    logs denials), crates.io, index.crates.io, static.crates.io and github.com
+    (cargo).
+  - network open_port 4227: the sccache server of the sandbox (agent-run.nu).
+
+  Not granted, on purpose: ~/claude-code-with-bedrock, ~/.claude-code-session,
+  ~/.aws (agent-run.nu runs the credential helper outside the sandbox and passes
+  the short-lived AWS_* variables in), Keychains, ~/Library/Preferences,
+  LaunchServices, whole ~/.cache or ~/Library/Caches.
+
+  The network is a domain allowlist through nono's proxy (CONNECT tunnel):
+  every other host is refused. Outbound traffic must honour HTTPS_PROXY.
+*/ -}}
+{
+  "extends": "dev-base",
+  "meta": {
+    "name": "dev-frontier",
+    "version": "2",
+    "description": "Claude Code on Bedrock: dev-base, own Claude state, network allowlist"
+  },
+  "filesystem": {
+    "allow": [
+      "$HOME/.claude"
+    ],
+    "allow_file": [
+      "$HOME/.claude.json"
+    ],
+    "read_file": [
+      "$HOME/.config/nono/aws-config"
+    ]
+  },
+  "network": {
+    "allow_domain": [
+      "bedrock-runtime.{{ .bedrock.region }}.amazonaws.com",
+      "bedrock.{{ .bedrock.region }}.amazonaws.com",
+      "sts.{{ .bedrock.region }}.amazonaws.com",
+      "crates.io",
+      "index.crates.io",
+      "static.crates.io",
+      "github.com"
+    ],
+    "open_port": [4227]
+  }
+}

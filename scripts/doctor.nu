@@ -5,6 +5,8 @@
 #                    (used by scripts that run outside an interactive session).
 
 const LINKED_TOOLS = ["nu" "deno" "sccache"]
+# Started by agent-run.nu (Zed entry "Claude (nono)"); not installed on Windows.
+const UNIX_LINKED_TOOLS = ["claude-agent-acp"]
 const VENDOR_FILES = ["10-starship.nu" "20-zoxide.nu" "30-atuin.nu" "40-carapace.nu" "90-mise.nu"]
 const NU_TOOL = "aqua:nushell/nushell"
 
@@ -33,7 +35,8 @@ def main [--skip-activation] {
     $results = ($results | append (check ($missing | is-empty) "no mise tool missing" "mise install"))
 
     let bin_dir = ($nu.home-dir | path join ".local" "bin")
-    for tool in $LINKED_TOOLS {
+    let linked = if $nu.os-info.name == "windows" { $LINKED_TOOLS } else { $LINKED_TOOLS | append $UNIX_LINKED_TOOLS }
+    for tool in $linked {
         $results = ($results | append (check-link $tool $bin_dir))
     }
 
@@ -51,6 +54,45 @@ def main [--skip-activation] {
     $results = ($results | append (check ($running == $pinned) $"nu ($running) matches the pin ($pinned)" "just upgrade-nu <version>"))
 
     $results = ($results | append (check ($nu.home-dir | path join ".config" "git" "ignore" | path exists) "global Git ignore"))
+
+    # Agent sandbox (nono): a warning, not a failure, until it is the default way to run agents.
+    # dev-frontier exists only with profile poste, which is also what ~/.claude/CLAUDE.md marks.
+    let claude = ($nu.home-dir | path join ".claude")
+    if $nu.os-info.name != "windows" {
+        let poste = ($claude | path join "CLAUDE.md" | path exists)
+        let profiles = ($nu.home-dir | path join ".config" "nono" "profiles")
+        let wanted = (if $poste { ["dev-base" "dev-tools" "dev-local" "dev-frontier"] } else { ["dev-base" "dev-tools" "dev-local"] })
+        $results = ($results | append (warn-unless (which nono | is-not-empty) "nono on PATH" "mise install"))
+        $results = ($results | append (warn-unless ($nu.home-dir | path join ".local" "bin" "agent-run.nu" | path exists) "agent-run.nu launcher" "chezmoi apply"))
+        for name in $wanted {
+            $results = ($results | append (warn-unless ($profiles | path join $"($name).json" | path exists) $"nono profile ($name)" "chezmoi apply"))
+        }
+    }
+
+    # The Nushell MCP server must expose only the agent-safe module (nu --mcp loads
+    # the interactive autoload unless isolated). Only when the guarded mcp.nu, the
+    # launcher and nono are all deployed; the check starts the real server.
+    let mcp_nu = ($nu.default-config-dir | path join "mcp.nu")
+    if $nu.os-info.name != "windows" and ($mcp_nu | path exists) and (which nono | is-not-empty) and ($nu.home-dir | path join ".local" "bin" "agent-run.nu" | path exists) {
+        let mcp_check = (do { ^nu scripts/check-mcp.nu } | complete)
+        $results = ($results | append (check ($mcp_check.exit_code == 0) "Nushell MCP server exposes only agent-safe commands" "just check-mcp"))
+    }
+
+    # Agent toolkit: only machines of profile poste have ~/.claude/CLAUDE.md.
+    if ($claude | path join "CLAUDE.md" | path exists) {
+        let skills = ($claude | path join "skills")
+        let deprecations = ($skills | path join "nushell-local" "deprecations.md")
+        $results = ($results | append (check ($skills | path join "nushell" "SKILL.md" | path exists) "agent skill nushell" "chezmoi apply"))
+        $results = ($results | append (check ($deprecations | path exists) "agent skill nushell-local (deprecations.md)" "chezmoi apply"))
+
+        # A stale list is a warning: it only says what was reviewed, not that it is wrong.
+        if ($deprecations | path exists) {
+            let listed = (open --raw $deprecations | lines | where {|l| $l =~ '^Nushell \d+\.\d+\.\d+' } | get -o 0 | default "" | parse --regex '(\d+\.\d+\.\d+)' | get -o 0.capture0 | default "unknown")
+            if $listed != $pinned {
+                $results = ($results | append {ok: true, warn: true, label: $"deprecations.md is for Nushell ($listed), pinned is ($pinned): review deprecations.md for the new version", hint: ""})
+            }
+        }
+    }
 
     for r in $results {
         if ($r.warn? | default false) {
@@ -73,6 +115,11 @@ def main [--skip-activation] {
 
 def check [ok: bool, label: string, hint: string = ""]: nothing -> record {
     {ok: $ok, label: $label, hint: $hint}
+}
+
+# Like `check`, but a missing item is only a warning (it never fails the run).
+def warn-unless [ok: bool, label: string, hint: string]: nothing -> record {
+    if $ok { {ok: true, label: $label, hint: ""} } else { {ok: true, warn: true, label: $"($label): missing, run ($hint)", hint: ""} }
 }
 
 # The stable link must match what mise resolves.

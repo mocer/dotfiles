@@ -10,14 +10,21 @@
 #              (no Developer Mode or elevation needed, same volume only).
 #              A hard link is a snapshot: run this script after every upgrade.
 #
-# Usage: nu scripts/refresh-links.nu [tool ...]    (default: nu deno sccache)
+# Usage: nu scripts/refresh-links.nu [tool ...]    (default: nu deno sccache, plus claude-agent-acp
+#        on macOS and Linux)
 
 use std/util "path add"
 
 const DEFAULT_TOOLS = ["nu" "deno" "sccache"]
 
+# The Claude ACP adapter is started by agent-run.nu (Zed entry "Claude (nono)"),
+# which has no Windows support: mise does not install it there.
+const UNIX_TOOLS = ["claude-agent-acp"]
+
 def main [...tools: string] {
-    let tools = if ($tools | is-empty) { $DEFAULT_TOOLS } else { $tools }
+    let tools = if ($tools | is-empty) {
+        if $nu.os-info.name == "windows" { $DEFAULT_TOOLS } else { $DEFAULT_TOOLS | append $UNIX_TOOLS }
+    } else { $tools }
     let bin_dir = ($nu.home-dir | path join ".local" "bin")
     mkdir $bin_dir
     # mise itself lives here; chezmoi may start this from a non-activated environment.

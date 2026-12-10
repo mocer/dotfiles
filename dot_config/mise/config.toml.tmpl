@@ -61,3 +61,12 @@ sops = "3.13.3"              # Edit and manage SOPS-encrypted secret files
 
 #Lang
 python = "3.15.2" #Python interpreter
+
+# ── AI agents & local models ── (temporary home: moves when the mise files are reorganized)
+{{- if eq .chezmoi.os "darwin" }}
+"github:lablup/mlxcel" = "0.9.0" # Local LLM inference; macOS only: Apple Silicon (MLX). Linux assets need CUDA 13 or ROCm, none for Windows
+{{- end }}
+{{- if ne .chezmoi.os "windows" }}
+"github:nolabs-ai/nono" = "0.82.0" # Kernel sandbox for agents (Seatbelt, Landlock); no native Windows release
+"github:agentclientprotocol/claude-agent-acp" = "0.114.0" # ACP adapter for Claude Code (also ships `claude`); run by agent-run.nu, which has no Windows support
+{{- end }}
