@@ -1,7 +1,6 @@
 # Recipes run through Nushell on every OS: same syntax on macOS, Linux, Windows.
 # Multi-line logic lives in scripts/*.nu, not here.
 set shell := ["nu", "-c"]
-set windows-shell := ["nu", "-c"]
 
 # Display the available dotfiles maintenance tasks.
 default:

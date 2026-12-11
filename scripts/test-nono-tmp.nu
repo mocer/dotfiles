@@ -15,7 +15,9 @@
 #
 # Each row is the number of entries LEFT BEHIND after the case: nono-shim-*,
 # nono-url-sock-*, .nono-<hex>.json (agent-tmp or the scratch TMPDIR) and, in the
-# launcher mode, new directories in ~/.cache/nono-run.
+# launcher mode, new directories in ~/.cache/nono-run. The output explains itself: a
+# legend before the cases, a `result` per row (clean, left by SIGKILL: expected, or
+# LEAK), and a conclusion in words before the table.
 # macOS and Linux.
 
 const ENTRY = '^(nono-shim-|nono-url-sock-|\.nono-[0-9a-f]{16}\.json$)'
@@ -30,7 +32,9 @@ def main [
     if ($env.NONO_CAP_FILE? | is-not-empty) and not $allow_sandboxed {
         error make {msg: "test-nono-tmp: run this outside the sandbox (NONO_CAP_FILE is set): it starts real nono processes"}
     }
-    if (which nono | is-empty) { error make {msg: "test-nono-tmp: nono not found on PATH"} }
+    # The stable link, as agent-run.nu uses it: the cases measure the nono that runs the agents.
+    let nono = ($nu.home-dir | path join ".local" "bin" "nono")
+    if not ($nono | path exists) { error make {msg: $"test-nono-tmp: ($nono) not found: run just refresh-links"} }
     if $via == "launcher" and (running-nono | is-not-empty) {
         error make {msg: "test-nono-tmp: nono is running: close Zed and the agents first (the counts would include live sessions)"}
     }
@@ -48,14 +52,76 @@ def main [
         error make {msg: $"test-nono-tmp: the socket path would be ($probe | str length) bytes long (limit 103): ($probe)"}
     }
     mkdir $scratch
-    print -e $"test-nono-tmp: via ($via), nono (^nono --version | str trim), scratch ($scratch)"
+    # The version goes first in the report: compare runs before and after a nono upgrade.
+    print -e $"test-nono-tmp: via ($via), (^$nono --version | str trim) ($nono), scratch ($scratch)"
 
-    let ctx = {via: $via, profile: $profile, scratch: $scratch, tmp: $tmp, run: ($nu.home-dir | path join ".cache" "nono-run"), agent_tmp: ($nu.home-dir | path join ".cache" "agent-tmp")}
+    print -e (legend $via)
+    let ctx = {via: $via, nono: $nono, profile: $profile, scratch: $scratch, tmp: $tmp, run: ($nu.home-dir | path join ".cache" "nono-run"), agent_tmp: ($nu.home-dir | path join ".cache" "agent-tmp")}
     let rows = (try { cases $ctx } catch {|e| rm --recursive --force $tmp; error make {msg: $e.msg} })
     reap
     rm --recursive --force $tmp
     rm --recursive --force ($scratch | path dirname)
+    print -e (conclusion $rows $via)
     $rows
+}
+
+# What the table means, printed before the cases run (they take about a minute).
+def legend [via: string]: nothing -> string {
+    let what = (if $via == "raw" {
+        "nono is run directly, with its TMPDIR in a scratch directory: this is nono's own behaviour, nothing of yours is touched."
+    } else {
+        "the installed launcher is run, with your real home: this is what Zed starts, including the per-launch directory in ~/.cache/nono-run."
+    })
+    let launcher_columns = (if $via == "raw" { [] } else {
+        [
+            "  agent_tmp      how many of those are in ~/.cache/agent-tmp (the old place): must be 0."
+            "  run_dir        ~/.cache/nono-run/<pid> directories, one per launch (empty after a clean end): the next launch removes them."
+        ]
+    })
+    [
+        ""
+        $"What this does: ($what)"
+        "It ends a run in six ways and counts what nono LEFT BEHIND afterwards:"
+        "  L1 exit: the command ends normally.  L2 TERM nono: SIGTERM to the nono process.  L3 KILL nono: SIGKILL to it."
+        "  L4a TERM group, L4b KILL group: the same to the whole process group (what Zed does when it closes)."
+        "  L5 KILL race x5: SIGKILL just as the command ends, five times.  L6 frontier TERM: profile dev-frontier, SIGTERM."
+        "Columns, per case:"
+        "  shim           nono-shim-*: the `open` shim and a 24 MB copy of the nono binary."
+        "  url_sock       nono-url-sock-*: the socket of that shim."
+        "  cap_file       .nono-<hex>.json: the capability file."
+    ]
+    | append $launcher_columns
+    | append [
+        "  result         clean (nothing left; N live = entries that existed while L6 ran) | kill: expected (SIGKILL left entries) | LEAK (a bug or a regression)."
+        "What to expect: a normal exit and SIGTERM leave nothing; SIGKILL cannot be handled by any program, so it leaves one of each (L5 up to five)."
+    ]
+    | str join (char nl)
+}
+
+# The answer in words, from the rows.
+def conclusion [rows: table, via: string]: nothing -> string {
+    let leaks = ($rows | where {|r| $r.result | str starts-with "LEAK" })
+    let ids = ($leaks | get id | str join ", ")
+    let killed = ($rows | where {|r| $r.result | str starts-with "kill: expected" } | get id | str join ", ")
+    let after_kill = (if ($killed | is-empty) { "nothing was left in this run" } else { $"in ($killed)" })
+    let lines = if ($leaks | is-not-empty) {
+        if $via == "launcher" {
+            [$"RESULT: PROBLEM in ($ids). Entries are in ~/.cache/agent-tmp, or nono did not clean up after a clean ending. Is the launcher applied \(chezmoi apply\) and AGENT_RUN_NONO_TMP not set to shared?"]
+        } else {
+            [$"RESULT: PROBLEM in ($ids). nono left entries after an ending it should clean up \(a normal exit or SIGTERM\): its cleanup may have changed, check the release notes of this version."]
+        }
+    } else if $via == "launcher" {
+        [
+            "RESULT: ok. ~/.cache/agent-tmp stayed clean in every case."
+            $"What SIGKILL left \(($after_kill)\) is inside ~/.cache/nono-run: the next launch removes it, or `just agent-clean --apply` does it now."
+        ]
+    } else {
+        [
+            $"RESULT: ok, and it is nono's own behaviour: after a normal exit or SIGTERM it removes what it made; after SIGKILL it leaves a shim, a socket and a capability file \(($after_kill)\)."
+            "Zed closes agents with SIGKILL, which is what used to pile up in ~/.cache/agent-tmp. Run this again with --via launcher to see the layout that contains it."
+        ]
+    }
+    $lines | prepend "" | str join (char nl)
 }
 
 def running-nono []: nothing -> list<string> {
@@ -95,27 +161,44 @@ def count [names: list<string>, prefix: string]: nothing -> int {
 }
 
 # One row: what a case left, compared with the entries that existed before it.
-# shim, url_sock and cap_file count them wherever they are; in_agent_tmp is how many
+# shim, url_sock and cap_file count them wherever they are; agent_tmp is how many
 # of all the entries are in ~/.cache/agent-tmp (launcher mode: it must be 0);
-# launch_dir counts the ~/.cache/nono-run/<pid> directories (the next launch removes
+# run_dir counts the ~/.cache/nono-run/<pid> directories (the next launch removes
 # those of dead pids).
-def row [id: string, label: string, ctx: record, before: list<string>]: nothing -> record {
+# kind is "clean" for an ending nono can handle (normal exit, SIGTERM) and "kill" for SIGKILL;
+# result says whether the row is what that kind should give.
+def row [id: string, label: string, ctx: record, before: list<string>, kind: string, --live: int = -1]: nothing -> record {
     let new = (entries $ctx | where {|n| $n not-in $before })
+    let shim = (count $new "nono-shim-")
+    let sock = (count $new "nono-url-sock-")
+    let cap = (count $new ".nono-")
+    let in_tmp = (if $ctx.via == "raw" { 0 } else { $new | where {|n| $n | str starts-with "agent-tmp/" } | length })
+    let left = ($shim + $sock + $cap)
+    let result = (if $in_tmp > 0 {
+        "LEAK: agent-tmp"
+    } else if $left == 0 {
+        "clean"
+    } else if $kind == "kill" {
+        "kill: expected"
+    } else {
+        "LEAK: not cleaned"
+    })
     {
         id: $id
         case: $label
-        shim: (count $new "nono-shim-")
-        url_sock: (count $new "nono-url-sock-")
-        cap_file: (count $new ".nono-")
-        in_agent_tmp: (if $ctx.via == "raw" { null } else { $new | where {|n| $n | str starts-with "agent-tmp/" } | length })
-        launch_dir: ($new | where {|n| $n =~ '^nono-run/\d+$' } | length)
+        shim: $shim
+        url_sock: $sock
+        cap_file: $cap
+        agent_tmp: (if $ctx.via == "raw" { null } else { $in_tmp })
+        run_dir: ($new | where {|n| $n =~ '^nono-run/\d+$' } | length)
+        result: (if $live >= 0 and $result == "clean" { $"clean, ($live) live" } else { $result })
     }
 }
 
 # The command line of a case: nono directly, or the launcher.
 def command-line [ctx: record, profile: string, seconds: string]: nothing -> string {
     if $ctx.via == "raw" {
-        $"nono run --profile ($profile) --allow-cwd -- sleep ($seconds)"
+        $"'($ctx.nono)' run --profile ($profile) --allow-cwd -- sleep ($seconds)"
     } else {
         $"'($nu.current-exe)' --no-config-file '($nu.home-dir | path join ".local" "bin" "agent-run.nu")' ($profile) sleep ($seconds)"
     }
@@ -167,31 +250,31 @@ def cases [ctx: record]: nothing -> table {
     # L1: normal exit.
     mut before = (entries $ctx)
     do { cd $ctx.scratch; with-env (if $ctx.via == "raw" { {TMPDIR: $ctx.tmp} } else { {} }) {
-        if $ctx.via == "raw" { ^nono run --profile $ctx.profile --allow-cwd -- /usr/bin/true } else { ^$nu.current-exe --no-config-file ($nu.home-dir | path join ".local" "bin" "agent-run.nu") $ctx.profile /usr/bin/true }
+        if $ctx.via == "raw" { ^$ctx.nono run --profile $ctx.profile --allow-cwd -- /usr/bin/true } else { ^$nu.current-exe --no-config-file ($nu.home-dir | path join ".local" "bin" "agent-run.nu") $ctx.profile /usr/bin/true }
     } } | complete | ignore
-    $rows = ($rows | append (row "L1" "normal exit" $ctx $before))
+    $rows = ($rows | append (row "L1" "exit" $ctx $before "clean"))
     clear $ctx
 
     # L2 and L3: signal to the nono process only.
-    for c in [["L2" "SIGTERM to nono" "TERM"] ["L3" "SIGKILL to nono" "KILL"]] {
+    for c in [["L2" "TERM nono" "TERM" "clean"] ["L3" "KILL nono" "KILL" "kill"]] {
         $before = (entries $ctx)
         let pid = (spawn $ctx $ctx.profile $SLEEP_SECONDS)
         wait-for-entries $ctx $before
         signal $c.2 ($pid | into string)
         sleep 1500ms
-        $rows = ($rows | append (row $c.0 $c.1 $ctx $before))
+        $rows = ($rows | append (row $c.0 $c.1 $ctx $before $c.3))
         reap
         clear $ctx
     }
 
     # L4: signal to the whole process group, as Zed does when it closes.
-    for c in [["L4a" "SIGTERM to the process group" "TERM"] ["L4b" "SIGKILL to the process group" "KILL"]] {
+    for c in [["L4a" "TERM group" "TERM" "clean"] ["L4b" "KILL group" "KILL" "kill"]] {
         $before = (entries $ctx)
         let pid = (spawn $ctx $ctx.profile $SLEEP_SECONDS)
         wait-for-entries $ctx $before
         signal $c.2 $"-($pid)"
         sleep 1500ms
-        $rows = ($rows | append (row $c.0 $c.1 $ctx $before))
+        $rows = ($rows | append (row $c.0 $c.1 $ctx $before $c.3))
         reap
         clear $ctx
     }
@@ -205,7 +288,7 @@ def cases [ctx: record]: nothing -> table {
         signal "KILL" ($pid | into string)
         sleep 1500ms
     }
-    $rows = ($rows | append (row "L5" "SIGKILL to nono as the child ends (5 tries)" $ctx $before))
+    $rows = ($rows | append (row "L5" "KILL race x5" $ctx $before "kill"))
     clear $ctx
 
     # L6: the frontier profile. The url socket is created at start, whatever the agent
@@ -221,7 +304,7 @@ def cases [ctx: record]: nothing -> table {
     let during = (entries $ctx | where {|n| $n not-in $before })
     signal "TERM" ($pid | into string)
     sleep 1500ms
-    $rows = ($rows | append (row "L6" $"($l6_profile), SIGTERM \(entries while running: ($during | length)\)" $ctx $before))
+    $rows = ($rows | append (row "L6" "frontier TERM" $ctx $before "clean" --live ($during | length)))
     reap
     clear $ctx
     $rows

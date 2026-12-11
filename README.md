@@ -135,8 +135,11 @@ them.
 
 Native applications (Alacritty, Zed, Cargo) do not see the environment
 activated by mise. They use stable links in `~/.local/bin` instead of
-versioned install paths: `nu`, `deno`, `sccache`, and on macOS and Linux `claude-agent-acp` (started by the agent launcher). Symbolic links on macOS and
-Linux, hard links (`.exe`) on Windows, refreshed after every install.
+versioned install paths: `nu`, `deno`, `sccache`, and on macOS and Linux `claude-agent-acp` and `nono`
+(both started by the agent launcher, which calls `~/.local/bin/nono` and never a mise
+shim, so the version that runs is the pin of the mise configuration). Symbolic links on macOS and
+Linux, hard links (`.exe`) on Windows, refreshed after every install; `just doctor` warns when
+`nono` does not match its pin or its install was pruned.
 
 ## What is managed
 
@@ -245,7 +248,7 @@ and sets `XDG_DATA_HOME`, both to the empty directory `~/.cache/agent-tmp/nu-mcp
 (the launcher creates it; Nushell writes an `env.nu` into a missing one), so no
 autoload loads. Moving `XDG_DATA_HOME` also moves mise's data directory, so the
 entry sets `MISE_DATA_DIR=~/.local/share/mise` too; without it every mise shim
-(the launcher's `nono`, and `rg`, `just`, ... inside the server) fails: the server exposes `repo-dump`, `path add` and the std library
+(`rg`, `just`, ... inside the server) fails: the server exposes `repo-dump`, `path add` and the std library
 only. `just check-mcp` speaks JSON-RPC to the real server (through the launcher)
 and fails on anything else, including stderr output of an autoload file and a
 mise shim tool (`just --version`) that does not run inside the server; `just
@@ -306,7 +309,7 @@ Zed (or a terminal)
      ├─ removes the nono directories of dead launches (nono-run/<pid>)
      ├─ dev-frontier only: agent-creds.nu start -> credentials file (read-only
      │   for the agent), and a background supervisor that keeps it fresh
-     └─ exec nono run --profile <profile> --allow-cwd [--read-file <creds>] \
+     └─ exec ~/.local/bin/nono run --profile <profile> --allow-cwd [--read-file <creds>] \
             -- /usr/bin/env TMPDIR=<agent TMPDIR> <command>
          nono: unsandboxed parent (the supervisor of the `open` shim)
           └─ the agent, sandboxed by the kernel: claude-agent-acp, its tools
@@ -363,7 +366,9 @@ Profiles are templates in `dot_config/nono/profiles/`, rendered to
 nu --no-config-file ~/.local/bin/agent-run.nu <profile> <command> [args...]
 ```
 
-It `exec`s `nono run --profile <profile> --allow-cwd -- <command>`: the
+It `exec`s `~/.local/bin/nono run --profile <profile> --allow-cwd -- <command>` (the stable
+link, checked first: when it is missing or not executable the launcher stops with
+`run just refresh-links` before it touches the credentials): the
 directory the agent was started in is read-write, flags after the profile pass
 through, and stdin/stdout reach the agent untouched (ACP and MCP speak over
 them). Every launcher (Zed, a terminal, future tools) goes through it, so the

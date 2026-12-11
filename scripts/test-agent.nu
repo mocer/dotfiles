@@ -245,23 +245,25 @@ def mode-of [path: string]: nothing -> string {
 }
 
 # The launcher and its sibling script under the names they have once installed, a
-# `nono` stub (logs its arguments, then runs the command after `--`: no sandbox)
+# `nono` stub at ~/.local/bin/nono, where the launcher finds it (never through PATH)
+# (logs its arguments, then runs the command after `--`: no sandbox)
 # and an agent that echoes one line of stdin and reports which credentials it got.
 # The rendered AWS config uses the real credential_process line of the template.
 def launcher-fixture [ctx: record]: nothing -> record {
     let lbin = ($ctx.home | path join "lbin")
     let stubs = ($ctx.home | path join "stubs")
     let repo = ($ctx.home | path join "Repos" "h" "o" "p")
-    mkdir $lbin $stubs $repo ($ctx.home | path join ".config" "nono")
+    let nono_bin = ($ctx.home | path join ".local" "bin" "nono")
+    mkdir $lbin $stubs $repo ($ctx.home | path join ".config" "nono") ($nono_bin | path dirname)
     cp $LAUNCHER ($lbin | path join "agent-run.nu")
     cp $CREDS ($lbin | path join "agent-creds.nu")
-    "#!/bin/sh\necho \"$@\" > \"$FAKE_NONO_LOG\"\nprintf \"%s %s\" \"$$\" \"$TMPDIR\" > \"$FAKE_NONO_LOG.proc\"\nwhile [ \"$1\" != \"--\" ]; do shift; done\nshift\nexec \"$@\"\n" | save --force ($stubs | path join "nono")
+    "#!/bin/sh\necho \"$@\" > \"$FAKE_NONO_LOG\"\nprintf \"%s %s\" \"$$\" \"$TMPDIR\" > \"$FAKE_NONO_LOG.proc\"\nwhile [ \"$1\" != \"--\" ]; do shift; done\nshift\nexec \"$@\"\n" | save --force $nono_bin
     "#!/bin/sh\nread l\necho \"got:$l\"\nn=0\nif [ -n \"$AGENT_AWS_CREDENTIALS_FILE\" ]; then\n  cp=\"$(sed -n 's/^credential_process = //p' \"$AWS_CONFIG_FILE\")\"\n  n=$(sh -c \"$cp\" | grep -c AKIATEST)\nfi\necho \"creds-file:$n\"\necho \"static-key:$AWS_ACCESS_KEY_ID\"\n" | save --force ($stubs | path join "agent.sh")
     "#!/bin/sh\necho \"tmpdir:$TMPDIR\"\n" | save --force ($stubs | path join "tmp.sh")
-    ^chmod +x ($stubs | path join "nono") ($stubs | path join "agent.sh") ($stubs | path join "tmp.sh")
+    ^chmod +x $nono_bin ($stubs | path join "agent.sh") ($stubs | path join "tmp.sh")
     let line = (open --raw $AWS_CONFIG_TMPL | lines | where {|l| $l starts-with "credential_process = " } | first)
     $"[profile claude-code]\nregion = eu-central-1\n($line)\n" | save --force ($ctx.home | path join ".config" "nono" "aws-config")
-    {lbin: $lbin, stubs: $stubs, repo: $repo, nono_log: ($ctx.home | path join "nono.log"), proc_log: ($ctx.home | path join "nono.log.proc")}
+    {lbin: $lbin, stubs: $stubs, repo: $repo, nono_bin: $nono_bin, nono_log: ($ctx.home | path join "nono.log"), proc_log: ($ctx.home | path join "nono.log.proc")}
 }
 
 def run-launcher [ctx: record, l: record, profile: string, --env-extra: record = {}, --stdin: string = "", --agent: string = "agent.sh"]: nothing -> record {
@@ -344,7 +346,7 @@ def cases []: nothing -> list<record> {
         {name: "sccache: main loads exactly that record before nono starts", run: {|ctx|
             let text = (open --raw $LAUNCHER)
             expect ($text =~ 'load-env \$env_vars') "main does not load the record"
-            expect ($text =~ '(?s)load-env \$env_vars.*exec nono run') "the environment is not set before nono starts"
+            expect ($text =~ '(?s)load-env \$env_vars.*exec \$nono run') "the environment is not set before nono starts"
             expect (($text | split row 'SCCACHE_CACHE_SIZE' | length) == 3) "SCCACHE_CACHE_SIZE must be set in agent-env only (once, plus its comment)"
         }}
         {name: "sccache: a server is of the project when its directory is the project or below it", run: {|ctx|
@@ -357,7 +359,7 @@ def cases []: nothing -> list<record> {
         }}
         {name: "sccache: the launcher stops a foreign server before nono starts", run: {|ctx|
             let text = (open --raw $LAUNCHER)
-            expect ($text =~ '(?s)stop-foreign-sccache \$cwd.*exec nono run') "not called before nono starts"
+            expect ($text =~ '(?s)stop-foreign-sccache \$cwd.*exec \$nono run') "not called before nono starts"
         }}
         {name: "sccache: interactive cache is separate and unchanged (50G default, 4226 never mentioned by the agent)", run: {|ctx|
             let cargo = (open --raw ($ROOT | path join "dot_cargo" "config.toml.tmpl"))
@@ -531,6 +533,26 @@ def cases []: nothing -> list<record> {
             let args = (open --raw $l.nono_log | str trim)
             expect ($args =~ '^run --profile dev-frontier --allow-cwd --read-file \S+/agent-creds/\d+/credentials\.json -- ') $"nono arguments: ($args)"
             wait-until "the supervisor to stop with the agent" {|| not ($ctx.home | path join ".local" "state" "agent-creds" | path exists) or ((ls ($ctx.home | path join ".local" "state" "agent-creds") | length) == 0) } 20sec
+        }}
+        {name: "launcher: a missing or non-executable ~/.local/bin/nono stops it before anything starts", run: {|ctx|
+            setup-helper $ctx [(creds-json 1 1hr)]
+            let l = (launcher-fixture $ctx)
+            # A nono on PATH must not stand in for the link.
+            "#!/bin/sh\ntouch \"$FAKE_NONO_LOG.path\"\n" | save --force ($l.stubs | path join "nono")
+            ^chmod +x ($l.stubs | path join "nono")
+            rm $l.nono_bin
+            for state in ["missing" "not executable"] {
+                if $state == "not executable" {
+                    "#!/bin/sh\nexit 0\n" | save --force $l.nono_bin
+                    ^chmod -x $l.nono_bin
+                }
+                let r = (run-launcher $ctx $l "dev-frontier")
+                expect ($r.exit_code != 0) $"($state): the launcher started"
+                expect ($r.stderr =~ "just refresh-links") $"($state): the message does not name refresh-links: ($r.stderr)"
+                expect (not ($l.nono_log | path exists) and not ($"($l.nono_log).path" | path exists)) $"($state): a nono was started"
+                expect ((helper-calls $ctx) == 0) $"($state): the credential helper ran"
+                expect (not ($ctx.home | path join ".local" "state" "agent-creds" | path exists)) $"($state): a credentials session was created"
+            }
         }}
         {name: "creds launcher: without AGENT_RUN_CREDENTIALS the mode is renew", run: {|ctx|
             setup-helper $ctx [(creds-json 1 1hr)]

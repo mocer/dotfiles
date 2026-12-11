@@ -169,7 +169,7 @@ When it ends, open a new terminal, go to `<clone>` and run `just doctor`: every 
 3. If you also run Claude Code in a terminal, `/status` shows the resolved region.
 4. In a new Claude Agent thread ask which skills and instructions it sees. It must name `nushell` and `nushell-local`; if it does not, run `just doctor`.
 
-If the thread cannot authenticate, see the `poste` entries of the troubleshooting section.
+If the thread cannot authenticate, see the `poste` entries of the troubleshooting section. The credential modes `renew` and `static` (`AGENT_RUN_CREDENTIALS`, README "Credential renewal") belong to the agent launcher, which Windows does not have: `claude-acp` uses `awsAuthRefresh` directly.
 
 On Windows `claude-acp` is the only Claude entry and it runs without a sandbox: there is no nono here (WSL2 later), and without this entry profile `poste` would have no Claude. For the same reason `mcp__nushell__evaluate` asks before each call, and `mcp.nu` has no sandbox guard.
 

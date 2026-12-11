@@ -77,16 +77,23 @@ def --wrapped main [
         exec ($command | first) ...($command | skip 1)
     }
 
-    # GUI launchers (Zed) may start with a minimal PATH: nono is a mise shim.
+    # nono is called by its stable link, never through PATH or a mise shim: a GUI
+    # launcher (Zed) starts with a minimal PATH, and a shim would resolve a version
+    # at every start. The link follows the pin of the mise configuration (just
+    # refresh-links). Checked before anything else is started, credentials included.
+    let nono = ($nu.home-dir | path join ".local" "bin" "nono")
+    if not ($nono | path exists) or (do { ^test -x $nono } | complete | get exit_code) != 0 {
+        error make {msg: $"agent-run.nu: ($nono) is missing or not executable: run just refresh-links (after mise install if nono is not installed), nothing started"}
+    }
+
+    # The mise shims and ~/.local/bin are for the child: the sandboxed command and the
+    # Nushell MCP server run rg, just, ... through the shims, and a minimal PATH (Zed)
+    # does not have them.
     let dirs = ([
         ($nu.home-dir | path join ".local" "share" "mise" "shims")
         ($nu.home-dir | path join ".local" "bin")
     ] | where {|dir| $dir | path exists })
     if ($dirs | is-not-empty) { path add ...$dirs }
-
-    if (which nono | is-empty) {
-        error make {msg: "agent-run.nu: nono not found on PATH (mise install)"}
-    }
 
     # The agent's build state (own sccache, target dir, TMPDIR, server port, size
     # limit): see agent-env. The directories must exist before the sandbox starts.
@@ -143,7 +150,7 @@ def --wrapped main [
         $run_command = ["/usr/bin/env" $"TMPDIR=($env_vars.TMPDIR)" ...$command]
     }
 
-    exec nono run --profile $profile --allow-cwd ...$grants -- ...$run_command
+    exec $nono run --profile $profile --allow-cwd ...$grants -- ...$run_command
 }
 
 # Per-launch temporary directory of nono: ~/.cache/nono-run/<pid>. The launcher

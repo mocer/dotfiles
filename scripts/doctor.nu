@@ -5,8 +5,10 @@
 #                    (used by scripts that run outside an interactive session).
 
 const LINKED_TOOLS = ["nu" "deno" "sccache"]
-# Started by agent-run.nu (Zed entry "Claude (nono)"); not installed on Windows.
-const UNIX_LINKED_TOOLS = ["claude-agent-acp"]
+# Started by agent-run.nu (Zed entry "Claude (nono)"), which starts nono through its
+# link; not installed on Windows.
+const UNIX_LINKED_TOOLS = ["claude-agent-acp" "nono"]
+const NONO_TOOL = "github:nolabs-ai/nono"
 const VENDOR_FILES = ["10-starship.nu" "20-zoxide.nu" "30-atuin.nu" "40-carapace.nu" "90-mise.nu"]
 const NU_TOOL = "aqua:nushell/nushell"
 
@@ -62,7 +64,7 @@ def main [--skip-activation] {
         let poste = ($claude | path join "CLAUDE.md" | path exists)
         let profiles = ($nu.home-dir | path join ".config" "nono" "profiles")
         let wanted = (if $poste { ["dev-base" "dev-tools" "dev-local" "dev-frontier"] } else { ["dev-base" "dev-tools" "dev-local"] })
-        $results = ($results | append (warn-unless (which nono | is-not-empty) "nono on PATH" "mise install"))
+        $results = ($results | append (nono-warnings ($nu.home-dir | path join ".local" "bin" "nono")))
         $results = ($results | append (warn-unless ($nu.home-dir | path join ".local" "bin" "agent-run.nu" | path exists) "agent-run.nu launcher" "chezmoi apply"))
         $results = ($results | append (warn-unless ($nu.home-dir | path join ".local" "bin" "agent-creds.nu" | path exists) "agent-creds.nu (credential helper of the launcher)" "chezmoi apply"))
         for name in $wanted {
@@ -74,7 +76,7 @@ def main [--skip-activation] {
     # the interactive autoload unless isolated). Only when the guarded mcp.nu, the
     # launcher and nono are all deployed; the check starts the real server.
     let mcp_nu = ($nu.default-config-dir | path join "mcp.nu")
-    if $nu.os-info.name != "windows" and ($mcp_nu | path exists) and (which nono | is-not-empty) and ($nu.home-dir | path join ".local" "bin" "agent-run.nu" | path exists) {
+    if $nu.os-info.name != "windows" and ($mcp_nu | path exists) and ($nu.home-dir | path join ".local" "bin" "nono" | path exists) and ($nu.home-dir | path join ".local" "bin" "agent-run.nu" | path exists) {
         let mcp_check = (do { ^nu scripts/check-mcp.nu } | complete)
         $results = ($results | append (check ($mcp_check.exit_code == 0) "Nushell MCP server exposes only agent-safe commands" "just check-mcp"))
     }
@@ -121,6 +123,29 @@ def check [ok: bool, label: string, hint: string = ""]: nothing -> record {
 # Like `check`, but a missing item is only a warning (it never fails the run).
 def warn-unless [ok: bool, label: string, hint: string]: nothing -> record {
     if $ok { {ok: true, label: $label, hint: ""} } else { {ok: true, warn: true, label: $"($label): missing, run ($hint)", hint: ""} }
+}
+
+# What the launcher needs from ~/.local/bin/nono, as warnings (nono is not yet the only
+# way to run agents): the link exists, its target is still installed (mise prunes an
+# old version after an upgrade), and its version is the pin of the mise configuration.
+# The link-versus-mise check of `check-link` says whether it follows what mise
+# resolves; this one says whether what runs is what the configuration pins.
+def nono-warnings [link: string]: nothing -> list<record> {
+    let fix = "just refresh-links"
+    if ($link | path type | default "") == "" {
+        return [(warn-unless false "~/.local/bin/nono" $fix)]
+    }
+    if not ($link | path exists) {
+        return [{ok: true, warn: true, label: $"~/.local/bin/nono points to a missing install \(pruned by mise?\): run mise install, then ($fix)", hint: ""}]
+    }
+    let pin = (try { open ($nu.home-dir | path join ".config" "mise" "config.toml") | get tools | get $NONO_TOOL } catch { null })
+    if $pin == null { return [] }
+    let running = (do { ^$link --version } | complete | get stdout | parse --regex '(\d+\.\d+\.\d+)' | get -o 0.capture0 | default "unknown")
+    if $running == $pin {
+        [{ok: true, label: $"nono ($running) matches the pin ($pin)", hint: ""}]
+    } else {
+        [{ok: true, warn: true, label: $"nono ($running) does not match the pin ($pin): run mise install, then ($fix); or bump the pin", hint: ""}]
+    }
 }
 
 # The stable link must match what mise resolves.

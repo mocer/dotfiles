@@ -149,14 +149,15 @@ When it ends, open a new terminal, go to `<clone>` and run `just doctor`: every 
 
 **Profile `poste`: check Claude.** The dotfiles install no separate Claude Code command. On Ubuntu Zed runs Claude Code only as `Claude (nono)`, the adapter inside a nono sandbox (there is no `claude-acp` entry), and takes its Bedrock settings from `~/.claude/settings.json`, which chezmoi rendered from your ARNs.
 
-1. In Zed, open the Agent Panel, start a new `Claude (nono)` thread and send a short message. An answer means the credential helper, Bedrock and the inference profile ARNs work together.
+1. In Zed, open the Agent Panel, start a new `Claude (nono)` thread and send a short message. An answer means the credential helper, Bedrock and the inference profile ARNs work together. The launcher renews the credentials in the background by default (`AGENT_RUN_CREDENTIALS=renew`, README "Credential renewal"); with `AGENT_RUN_CREDENTIALS=static` they last until they expire and you start a new thread.
 2. Optional: pick a Bedrock model in the Agent Panel to test Zed's native Bedrock provider, which uses the same AWS profile.
 3. If you also run Claude Code in a terminal, `/status` shows the resolved region.
 4. In a new `Claude (nono)` thread ask which skills and instructions it sees. It must name `nushell` and `nushell-local`; if it does not, run `just doctor`.
+5. Optional, renewal: keep one thread open across a credential expiry (the expiry is in Zed's agent log) and send a message after it. An answer means Claude reloaded the renewed credentials in the same session. `nu --no-config-file ~/.local/bin/agent-creds.nu status` shows the expiry and the supervisor log without secrets.
 
 If the thread cannot authenticate, see the `poste` entries of the troubleshooting section.
 
-**The Linux sandbox is not verified yet.** `Claude (nono)` uses nono's Landlock backend, but the sandbox tests (README, "Agent sandbox") have so far been run on macOS only: Landlock does not mediate pathname sockets, for example. Until the Linux phase, `mcp__nushell__evaluate` still asks before each call here (it is allowed without a prompt on macOS only). `mcp.nu` still refuses to start outside a sandbox: if the Nushell MCP server fails to start in a thread, run it through the launcher in a terminal to see why: `nu --no-config-file ~/.local/bin/agent-run.nu dev-tools ~/.local/bin/nu --config ~/.config/nushell/mcp.nu --mcp`.
+**The Linux sandbox is not verified yet.** `Claude (nono)` uses nono's Landlock backend, but the sandbox tests (README, "Agent sandbox") have so far been run on macOS only: Landlock does not mediate pathname sockets, for example. The credential renewal and the per-launch nono directories (`~/.cache/nono-run`) were measured on macOS only too. Until the Linux phase, `mcp__nushell__evaluate` still asks before each call here (it is allowed without a prompt on macOS only). `mcp.nu` still refuses to start outside a sandbox: if the Nushell MCP server fails to start in a thread, run it through the launcher in a terminal to see why: `nu --no-config-file ~/.local/bin/agent-run.nu dev-tools ~/.local/bin/nu --config ~/.config/nushell/mcp.nu --mcp`.
 
 ## After the apply
 
@@ -191,7 +192,7 @@ Restart Alacritty and Zed.
 - An empty variable usually means the terminal does not belong to the desktop session (a plain SSH login, a `su` shell). Open a terminal from the desktop, or log out and back in.
 
 **`poste`: Claude Agent in Zed (or Claude Code) fails to authenticate.**
-- The company session expired. Run the helper once, the same command `awsAuthRefresh` runs, without printing its output: `~/claude-code-with-bedrock/credential-process --profile claude-code > /dev/null`. Complete the sign-in it asks for, then start a new thread.
+- The company session expired. Run the helper once, the same command `awsAuthRefresh` runs, without printing its output: `~/claude-code-with-bedrock/credential-process --profile claude-code > /dev/null`. Complete the sign-in it asks for, then start a new thread. In the default `renew` mode a failed renewal ends in `supervisor.log` (`agent-creds.nu status`): the session of a thread whose renewal gave up cannot recover, sign in again and start a new thread. To go back to the previous behaviour set `AGENT_RUN_CREDENTIALS=static`.
 - The helper is missing or misnamed. The templates call exactly `~/claude-code-with-bedrock/credential-process`; rename the file from the package if needed (step 5).
 - Wrong region: `AWS_REGION` in `~/.claude/settings.json` comes from `.chezmoidata/bedrock.toml` and must be the region of your inference profile ARNs. Claude Code uses `AWS_REGION` first ([Claude Code on Amazon Bedrock](https://code.claude.com/docs/en/amazon-bedrock)).
 - The model resolves to a built-in or global profile instead of your ARN. This happens when an ARN is empty: the Bedrock files are not rendered, and Claude Code falls back to its default model IDs. Run `chezmoi init --source <clone> --prompt`, enter the three ARNs, then `chezmoi apply`.

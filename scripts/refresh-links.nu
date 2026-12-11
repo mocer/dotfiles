@@ -11,15 +11,17 @@
 #              A hard link is a snapshot: run this script after every upgrade.
 #
 # Usage: nu scripts/refresh-links.nu [tool ...]    (default: nu deno sccache, plus claude-agent-acp
-#        on macOS and Linux)
+#        and nono on macOS and Linux)
 
 use std/util "path add"
 
 const DEFAULT_TOOLS = ["nu" "deno" "sccache"]
 
-# The Claude ACP adapter is started by agent-run.nu (Zed entry "Claude (nono)"),
-# which has no Windows support: mise does not install it there.
-const UNIX_TOOLS = ["claude-agent-acp"]
+# The Claude ACP adapter is started by agent-run.nu (Zed entry "Claude (nono)"), and
+# agent-run.nu starts nono through ~/.local/bin/nono (no PATH, no shim: the link
+# follows the pin of the mise configuration). It has no Windows support, and mise
+# installs neither tool there.
+const UNIX_TOOLS = ["claude-agent-acp" "nono"]
 
 def main [...tools: string] {
     let tools = if ($tools | is-empty) {
