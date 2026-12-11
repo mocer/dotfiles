@@ -1,6 +1,7 @@
 # Write a Markdown report of `nu --ide-check` diagnostics. Entry point of `just nu-lint`.
 #
-# Without paths: scripts/*.nu and the rendered Nushell configuration.
+# Without paths: scripts/*.nu, dot_local/bin/*.nu (the launchers) and the rendered
+# Nushell configuration.
 # With paths: those files, or the *.nu files inside those directories, so other
 # repositories can be linted too.
 #
@@ -50,11 +51,13 @@ def main [...paths: path, --out: path] {
     $target
 }
 
-# scripts/*.nu of this repository and the rendered configuration files.
+# scripts/*.nu and dot_local/bin/*.nu of this repository and the rendered
+# configuration files.
 def default-targets [tmp: path]: nothing -> table {
     let scripts = (glob ($SCRIPTS | path join "*.nu") | each {|f| {name: $"scripts/($f | path basename)", file: $f} })
+    let launchers = (glob ($SCRIPTS | path dirname | path join "dot_local" "bin" "*.nu") | each {|f| {name: $"dot_local/bin/($f | path basename)", file: $f} })
     let config = (render-config $nu.default-config-dir $tmp | each {|e| {name: $"config/($e.name)", file: $e.file} })
-    $scripts | append $config
+    $scripts | append $launchers | append $config
 }
 
 # Files, or the *.nu files below directories, given on the command line.

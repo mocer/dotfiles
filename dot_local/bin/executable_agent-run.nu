@@ -112,6 +112,16 @@ def --wrapped main [
     if $mode not-in ["static" "renew"] {
         error make {msg: $"agent-run.nu: AGENT_RUN_CREDENTIALS is '($mode)': use static or renew"}
     }
+    # AGENT_RUN_NONO_TMP selects where nono puts its own temporary files (the
+    # `open` shim and its helper copy, the shim's socket, the capability file):
+    #   private (default): a directory per launch, ~/.cache/nono-run/<pid>, outside
+    #          the agent's TMPDIR; the agent keeps TMPDIR=~/.cache/agent-tmp. The pid
+    #          tells whether a leftover belongs to a live session (see nono-tmp-*).
+    #   shared: nono uses TMPDIR (~/.cache/agent-tmp) as before (the rollback).
+    let tmp_mode = ($env.AGENT_RUN_NONO_TMP? | default "private")
+    if $tmp_mode not-in ["private" "shared"] {
+        error make {msg: $"agent-run.nu: AGENT_RUN_NONO_TMP is '($tmp_mode)': use private or shared"}
+    }
     mut grants = []
     if ($profile | path parse | get stem) == "dev-frontier" {
         if $mode == "renew" {
@@ -121,7 +131,47 @@ def --wrapped main [
         }
     }
 
-    exec nono run --profile $profile --allow-cwd ...$grants -- ...$command
+    # nono creates its temporary directories with the TMPDIR it runs with, and the
+    # sandbox always gets write access to that TMPDIR (policy group
+    # system_write_macos), so they stay agent-writable wherever they are; what
+    # changes is that they are no longer mixed with the agent's own files, and that
+    # a leftover carries the pid of its launch. The command gets the agent TMPDIR
+    # back through env (it execs: stdin and stdout reach the agent untouched).
+    mut run_command = $command
+    if $tmp_mode == "private" {
+        $env.TMPDIR = (prepare-nono-tmp $nu.home-dir $nu.pid)
+        $run_command = ["/usr/bin/env" $"TMPDIR=($env_vars.TMPDIR)" ...$command]
+    }
+
+    exec nono run --profile $profile --allow-cwd ...$grants -- ...$run_command
+}
+
+# Per-launch temporary directory of nono: ~/.cache/nono-run/<pid>. The launcher
+# process becomes nono (exec keeps the pid), so a directory whose pid is gone is a
+# leftover of a session that ended without cleaning up (Zed kills the process group;
+# nono removes its directories only when it exits normally). Those are removed here,
+# before the new one is made. Only numeric directory names are considered, and a
+# symbolic link is never followed.
+def prepare-nono-tmp [home: string, pid: int]: nothing -> string {
+    let root = ($home | path join ".cache" "nono-run")
+    mkdir $root
+    ^chmod 700 $root
+    for d in (ls --full-paths $root | where type == dir | get name) {
+        let owner = (try { $d | path basename | into int } catch { null })
+        if $owner != null and $owner != $pid and not (pid-alive $owner) {
+            rm --recursive --force $d
+        }
+    }
+    let dir = ($root | path join ($pid | into string))
+    # The pid may have been used by an earlier launch that left its directory.
+    rm --recursive --force $dir
+    mkdir $dir
+    ^chmod 700 $dir
+    $dir
+}
+
+def pid-alive [pid: int]: nothing -> bool {
+    (do { ^kill -0 ($pid | into string) } | complete | get exit_code) == 0
 }
 
 # Build environment of every sandboxed agent, as a record (nothing is created or

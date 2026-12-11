@@ -188,6 +188,8 @@ If the thread cannot authenticate, see the `poste` entries of the troubleshootin
 - `echo "$SSH_AUTH_SOCK"` prints nothing: open a new Terminal window; the variable is set for the login session.
 - A failed Git or ssh command that prints `Load key "...pub": invalid format` followed by `Permission denied (publickey)` means ssh found no matching key in the agent. It is the same cause.
 
+**`~/.cache/agent-tmp` fills with `nono-shim-*` and `nono-url-sock-*`.** nono leaves them when Zed kills an agent. The launcher keeps new ones apart in `~/.cache/nono-run/<pid>` and removes those of dead pids at the next start; clean the old ones once, with Zed closed: `just agent-clean` (the list), then `just agent-clean --apply`. To go back to nono's own placement set `AGENT_RUN_NONO_TMP=shared`.
+
 **`poste`: Claude Agent in Zed (or Claude Code) fails to authenticate.**
 - The company session expired. Run the helper once, the same command `awsAuthRefresh` runs, without printing its output: `~/claude-code-with-bedrock/credential-process --profile claude-code > /dev/null`. Complete the sign-in it asks for, then start a new thread. In the default `renew` mode a failed renewal ends in `supervisor.log` (`agent-creds.nu status`): the session of a thread whose renewal gave up cannot recover, sign in again and start a new thread. To go back to the previous behaviour set `AGENT_RUN_CREDENTIALS=static`.
 - The helper is missing or misnamed. The templates call exactly `~/claude-code-with-bedrock/credential-process`; rename the file from the package if needed (step 5).

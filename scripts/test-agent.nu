@@ -16,6 +16,7 @@
 const ROOT = (path self | path dirname | path dirname)
 const LAUNCHER = ($ROOT | path join "dot_local" "bin" "executable_agent-run.nu")
 const CREDS = ($ROOT | path join "dot_local" "bin" "executable_agent-creds.nu")
+const CLEAN = ($ROOT | path join "scripts" "agent-clean.nu")
 const AWS_CONFIG_TMPL = ($ROOT | path join "dot_config" "nono" "aws-config.tmpl")
 const FUNCTIONS = ($ROOT | path join ".chezmoitemplates" "nushell" "autoload" "functions.nu")
 
@@ -254,15 +255,16 @@ def launcher-fixture [ctx: record]: nothing -> record {
     mkdir $lbin $stubs $repo ($ctx.home | path join ".config" "nono")
     cp $LAUNCHER ($lbin | path join "agent-run.nu")
     cp $CREDS ($lbin | path join "agent-creds.nu")
-    "#!/bin/sh\necho \"$@\" > \"$FAKE_NONO_LOG\"\nwhile [ \"$1\" != \"--\" ]; do shift; done\nshift\nexec \"$@\"\n" | save --force ($stubs | path join "nono")
+    "#!/bin/sh\necho \"$@\" > \"$FAKE_NONO_LOG\"\nprintf \"%s %s\" \"$$\" \"$TMPDIR\" > \"$FAKE_NONO_LOG.proc\"\nwhile [ \"$1\" != \"--\" ]; do shift; done\nshift\nexec \"$@\"\n" | save --force ($stubs | path join "nono")
     "#!/bin/sh\nread l\necho \"got:$l\"\nn=0\nif [ -n \"$AGENT_AWS_CREDENTIALS_FILE\" ]; then\n  cp=\"$(sed -n 's/^credential_process = //p' \"$AWS_CONFIG_FILE\")\"\n  n=$(sh -c \"$cp\" | grep -c AKIATEST)\nfi\necho \"creds-file:$n\"\necho \"static-key:$AWS_ACCESS_KEY_ID\"\n" | save --force ($stubs | path join "agent.sh")
-    ^chmod +x ($stubs | path join "nono") ($stubs | path join "agent.sh")
+    "#!/bin/sh\necho \"tmpdir:$TMPDIR\"\n" | save --force ($stubs | path join "tmp.sh")
+    ^chmod +x ($stubs | path join "nono") ($stubs | path join "agent.sh") ($stubs | path join "tmp.sh")
     let line = (open --raw $AWS_CONFIG_TMPL | lines | where {|l| $l starts-with "credential_process = " } | first)
     $"[profile claude-code]\nregion = eu-central-1\n($line)\n" | save --force ($ctx.home | path join ".config" "nono" "aws-config")
-    {lbin: $lbin, stubs: $stubs, repo: $repo, nono_log: ($ctx.home | path join "nono.log")}
+    {lbin: $lbin, stubs: $stubs, repo: $repo, nono_log: ($ctx.home | path join "nono.log"), proc_log: ($ctx.home | path join "nono.log.proc")}
 }
 
-def run-launcher [ctx: record, l: record, profile: string, --env-extra: record = {}, --stdin: string = ""]: nothing -> record {
+def run-launcher [ctx: record, l: record, profile: string, --env-extra: record = {}, --stdin: string = "", --agent: string = "agent.sh"]: nothing -> record {
     let vars = ({
         HOME: $ctx.home
         GHR_ROOT: ($ctx.home | path join "Repos")
@@ -278,8 +280,42 @@ def run-launcher [ctx: record, l: record, profile: string, --env-extra: record =
     let assign = (if $mode == null { [] } else { [$"AGENT_RUN_CREDENTIALS=($mode)"] })
     with-env $vars {
         cd $l.repo
-        $stdin | ^env -u NONO_CAP_FILE -u AGENT_RUN_CREDENTIALS ...$assign $nu.current-exe --no-config-file ($l.lbin | path join "agent-run.nu") $profile ($l.stubs | path join "agent.sh") | complete
+        $stdin | ^env -u NONO_CAP_FILE -u AGENT_RUN_CREDENTIALS ...$assign $nu.current-exe --no-config-file ($l.lbin | path join "agent-run.nu") $profile ($l.stubs | path join $agent) | complete
     }
+}
+
+# A pid that belonged to a process that has ended.
+def dead-pid [ctx: record]: nothing -> int {
+    let pid = (spawn-bg $ctx "exec true")
+    wait-until "the short process to end" {|| not (alive $pid) } 5sec
+    $pid
+}
+
+# agent-clean in the fixture: HOME, and a `ps` stub that lists the given nono
+# processes (none by default) or fails.
+def run-clean [ctx: record, --ps: string = "", --apply]: nothing -> record {
+    let bin = ($ctx.home | path join "psbin")
+    mkdir $bin
+    $"#!/bin/sh\n($ps)\n" | save --force ($bin | path join "ps")
+    ^chmod +x ($bin | path join "ps")
+    let flag = (if $apply { " --apply" } else { "" })
+    with-env {HOME: $ctx.home, PATH: $"($bin):/usr/bin:/bin"} {
+        ^$nu.current-exe --no-config-file -c $"source \"($CLEAN)\"; main($flag) | to json" | complete
+    }
+}
+
+# What the old layout, and a crashed session, leave in the fixture home.
+def stale-tmp-fixture [ctx: record]: nothing -> record {
+    let tmp = ($ctx.home | path join ".cache" "agent-tmp")
+    let run = ($ctx.home | path join ".cache" "nono-run")
+    let decoy = ($ctx.home | path join "decoy")
+    mkdir ($tmp | path join "nono-shim-AbC123") ($tmp | path join "nono-url-sock-Xy9z") ($tmp | path join "nu-mcp") ($run | path join "123456") ($run | path join "notes") $decoy
+    "x" | save --force ($tmp | path join "nono-shim-AbC123" "open")
+    "x" | save --force ($tmp | path join ".nono-0123456789abcdef.json")
+    "x" | save --force ($tmp | path join ".nono-0123456789abcdef.json.agent-test")
+    "keep" | save --force ($decoy | path join "precious")
+    ^ln -s $decoy ($tmp | path join "nono-shim-Link99")
+    {tmp: $tmp, run: $run, decoy: $decoy}
 }
 
 def start-supervisor [ctx: record, pid: int, ...flags: string]: nothing -> int {
@@ -534,6 +570,89 @@ def cases []: nothing -> list<record> {
             expect ((helper-calls $ctx) == 0) "the helper ran for another profile"
             let text = (open --raw ($ROOT | path join "dot_local" "bin" "executable_agent-run.nu"))
             expect ($text =~ '(?s)NONO_CAP_FILE.*exec \(\$command \| first\).*start-credential-renewal') "the nested branch must run before any credential work"
+        }}
+        # nono temporary directories: per-launch directory, sweep, agent-clean ---------
+        {name: "nono-tmp: nono runs with ~/.cache/nono-run/<its pid>, the agent keeps the agent TMPDIR, stdio untouched", run: {|ctx|
+            setup-helper $ctx [(creds-json 1 1hr)]
+            let l = (launcher-fixture $ctx)
+            let r = (run-launcher $ctx $l "dev-tools" --agent "tmp.sh")
+            expect ($r.exit_code == 0) $"launcher failed: ($r.stderr)"
+            let proc = (open --raw $l.proc_log | split row " ")
+            let run_root = ($ctx.home | path join ".cache" "nono-run")
+            expect ($proc.1 == ($run_root | path join $proc.0)) $"nono TMPDIR is ($proc.1), pid ($proc.0)"
+            expect (($proc.1 | path exists) and ((mode-of $proc.1) == "700") and ((mode-of $run_root) == "700")) "the launch directory is missing or not private"
+            expect ($r.stdout == $"tmpdir:($ctx.home | path join ".cache" "agent-tmp")\n") $"the agent TMPDIR is wrong or stdout is not clean: ($r.stdout | to json --raw)"
+            let args = (open --raw $l.nono_log | str trim)
+            expect ($args =~ ("-- /usr/bin/env TMPDIR=" + ($ctx.home | path join ".cache" "agent-tmp") + " ")) $"the command is not wrapped: ($args)"
+        }}
+        {name: "nono-tmp: leftovers of dead pids are removed at launch; live pids, other names and links are not touched", run: {|ctx|
+            setup-helper $ctx [(creds-json 1 1hr)]
+            let l = (launcher-fixture $ctx)
+            let run_root = ($ctx.home | path join ".cache" "nono-run")
+            let decoy = ($ctx.home | path join "decoy")
+            mkdir $run_root $decoy
+            let dead = (dead-pid $ctx)
+            let live = (fake-agent $ctx)
+            mkdir ($run_root | path join ($dead | into string)) ($run_root | path join ($live | into string)) ($run_root | path join "notes")
+            # A stale directory with a link inside: removing it must not follow the link.
+            "keep" | save --force ($decoy | path join "precious")
+            ^ln -s $decoy ($run_root | path join ($dead | into string) "link")
+            ^ln -s $decoy ($run_root | path join "99999991")
+            let r = (run-launcher $ctx $l "dev-tools" --agent "tmp.sh")
+            expect ($r.exit_code == 0) $"launcher failed: ($r.stderr)"
+            expect (not ($run_root | path join ($dead | into string) | path exists)) "the dir of a dead pid was kept"
+            expect ($run_root | path join ($live | into string) | path exists) "the dir of a live pid was removed"
+            expect ($run_root | path join "notes" | path exists) "a dir that is not a pid was removed"
+            expect ($decoy | path join "precious" | path exists) "a link was followed"
+            expect ((ls $run_root | where type == symlink | length) == 1) "the symbolic link was removed or followed"
+        }}
+        {name: "nono-tmp: AGENT_RUN_NONO_TMP=shared is the previous behaviour; an unknown value stops before any credential work", run: {|ctx|
+            setup-helper $ctx [(creds-json 1 1hr)]
+            let l = (launcher-fixture $ctx)
+            let r = (run-launcher $ctx $l "dev-tools" --agent "tmp.sh" --env-extra {AGENT_RUN_NONO_TMP: "shared"})
+            expect ($r.exit_code == 0) $"launcher failed: ($r.stderr)"
+            let proc = (open --raw $l.proc_log | split row " ")
+            expect ($proc.1 == ($ctx.home | path join ".cache" "agent-tmp")) $"shared mode TMPDIR is ($proc.1)"
+            expect (not ((open --raw $l.nono_log) =~ "/usr/bin/env")) "shared mode wraps the command"
+            expect (not ($ctx.home | path join ".cache" "nono-run" | path exists)) "shared mode created a launch directory"
+            rm --force $l.nono_log $l.proc_log
+            let bad = (run-launcher $ctx $l "dev-frontier" --env-extra {AGENT_RUN_NONO_TMP: "bogus"})
+            expect ($bad.exit_code != 0 and ($bad.stderr =~ "private or shared")) $"an unknown value is accepted: ($bad.stderr)"
+            expect ((helper-calls $ctx) == 0) "the helper ran before the value was checked"
+            expect (not ($l.nono_log | path exists)) "nono was started"
+        }}
+        {name: "agent-clean: dry run lists the leftovers and removes nothing", run: {|ctx|
+            let fx = (stale-tmp-fixture $ctx)
+            let r = (run-clean $ctx)
+            expect ($r.exit_code == 0) $"agent-clean failed: ($r.stderr)"
+            let rows = ($r.stdout | from json)
+            expect (($rows | where action == "remove" | length) == 4) $"expected 4 items: ($rows)"
+            expect (($rows | where action == "skip" | length) == 1) "the link is not reported"
+            expect ($r.stderr =~ "would remove 4") $"summary: ($r.stderr)"
+            expect (($fx.tmp | path join "nono-shim-AbC123" "open" | path exists) and ($fx.run | path join "123456" | path exists)) "a dry run removed something"
+        }}
+        {name: "agent-clean --apply removes only nono names; links, other files and the rest stay", run: {|ctx|
+            let fx = (stale-tmp-fixture $ctx)
+            let r = (run-clean $ctx --apply)
+            expect ($r.exit_code == 0) $"agent-clean failed: ($r.stderr)"
+            expect ($r.stderr =~ "removed 4") $"summary: ($r.stderr)"
+            for gone in [($fx.tmp | path join "nono-shim-AbC123") ($fx.tmp | path join "nono-url-sock-Xy9z") ($fx.tmp | path join ".nono-0123456789abcdef.json") ($fx.run | path join "123456")] {
+                expect (not ($gone | path exists)) $"not removed: ($gone)"
+            }
+            for kept in [($fx.tmp | path join "nu-mcp") ($fx.tmp | path join ".nono-0123456789abcdef.json.agent-test") ($fx.tmp | path join "nono-shim-Link99") ($fx.run | path join "notes") ($fx.decoy | path join "precious")] {
+                expect ($kept | path exists) $"removed by mistake: ($kept)"
+            }
+        }}
+        {name: "agent-clean refuses while nono runs, or when processes cannot be listed; nothing is removed", run: {|ctx|
+            let fx = (stale-tmp-fixture $ctx)
+            let busy = (run-clean $ctx --apply --ps "echo \" 4242 /x/mise/installs/nono/0.82.0/nono\"")
+            expect ($busy.exit_code != 0 and ($busy.stderr =~ "nono is running")) $"not refused: ($busy.stderr)"
+            let blind = (run-clean $ctx --apply --ps "exit 1")
+            expect ($blind.exit_code != 0 and ($blind.stderr =~ "cannot list the processes")) $"not refused: ($blind.stderr)"
+            # A process whose name only contains nono is not nono.
+            let other = (run-clean $ctx --ps "echo \" 4243 /x/nono-open-url-helper\"")
+            expect ($other.exit_code == 0) "a helper copy was taken for nono"
+            expect ($fx.tmp | path join "nono-shim-AbC123" | path exists) "something was removed"
         }}
         {name: "creds config: credential_process prints the file in renew mode, the variables in static mode, fails without either", run: {|ctx|
             let line = (open --raw $AWS_CONFIG_TMPL | lines | where {|l| $l starts-with "credential_process = " } | first | str replace "credential_process = " "")

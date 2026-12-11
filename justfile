@@ -35,6 +35,14 @@ upgrade-nu version:
 nu-lint *paths:
     nu scripts/nu-lint.nu {{paths}}
 
+# Remove the temporary files nono left behind in ~/.cache/agent-tmp and ~/.cache/nono-run (dry run; add --apply to delete; refuses while nono runs) (macOS, Linux).
+agent-clean *flags:
+    nu scripts/agent-clean.nu {{flags}}
+
+# Check what nono leaves behind after each way a run can end; run OUTSIDE the sandbox, with Zed closed for --via launcher (macOS, Linux).
+test-nono-tmp *flags:
+    nu scripts/test-nono-tmp.nu {{flags}}
+
 # Regression tests of the agent launcher environment (sccache) and of agent-audit (reviewed baseline); temporary directories only (macOS, Linux).
 test-agent:
     nu scripts/test-agent.nu

@@ -112,6 +112,8 @@ Maintenance recipes (run from the source directory, through Nushell):
 | `just nushell-init`       | regenerate the Nushell vendor autoload files            |
 | `just upgrade`            | upgrade mise, chezmoi, tools, Rust, and uv tools; on Windows also the winget applications, last; stops if `chezmoi status ~/.config/mise` is not empty |
 | `just upgrade-nu <ver>`   | move Nushell to `<ver>`; restores the old version if a check fails |
+| `just agent-clean [--apply]` | list, or with `--apply` remove, the temporary files nono left in `~/.cache/agent-tmp` and `~/.cache/nono-run` (dry run by default; refuses while nono runs) (macOS, Linux) |
+| `just test-nono-tmp`      | check what nono leaves behind after each way a run can end (exit, SIGTERM, SIGKILL, process group); run outside the sandbox, with `--via launcher` for the launcher's layout, and again after a nono upgrade (macOS, Linux) |
 | `just test-agent`         | regression tests of the agent launcher environment (sccache) and of `agent-audit` (reviewed baseline); temporary directories only (macOS, Linux) |
 | `just nu-lint [paths...]` | write a Markdown report of `nu --ide-check` diagnostics (scripts and rendered config, or the given files and directories); exit 1 on any error |
 
@@ -294,6 +296,49 @@ the agent's own permission rules: every child process inherits it, and a process
 inside cannot widen it (`nono run` inside the sandbox cannot start). Windows has
 no nono (WSL2 later); `agent-run.nu` refuses to run there.
 
+**Overview.** What runs where, from the click in Zed to the agent:
+
+```
+Zed (or a terminal)
+ └─ agent-run.nu <profile> <command>                 OUTSIDE the sandbox
+     ├─ refuses a working directory that is not <GHR_ROOT>/<host>/<owner>/<repo>
+     ├─ agent-env: sccache, Cargo target and TMPDIR of the agent (created here)
+     ├─ removes the nono directories of dead launches (nono-run/<pid>)
+     ├─ dev-frontier only: agent-creds.nu start -> credentials file (read-only
+     │   for the agent), and a background supervisor that keeps it fresh
+     └─ exec nono run --profile <profile> --allow-cwd [--read-file <creds>] \
+            -- /usr/bin/env TMPDIR=<agent TMPDIR> <command>
+         nono: unsandboxed parent (the supervisor of the `open` shim)
+          └─ the agent, sandboxed by the kernel: claude-agent-acp, its tools
+             (cargo, rustc, git, nu), the sccache server and its Nushell MCP server
+```
+
+- **Outside, out of the agent's reach:** the launcher; the company credential
+  helper, its refresh token, `~/.aws` and `~/claude-code-with-bedrock`; the
+  credential supervisor and `~/.local/state/agent-creds`; the nono supervisor;
+  `agent-audit` and `agent-clean`, which you run yourself.
+- **Inside:** the agent and everything it starts. It writes the repository, `~/.claude`
+  (`dev-frontier`), its own caches (`sccache-agent`, `cargo-target-agent`,
+  `agent-tmp`), and the shared Cargo registry/git and mise cache. The rest of
+  `$HOME` is not granted (the home directory is not even listable), apart from
+  the read-only toolchain paths, and the secrets are not granted at all.
+- **What crosses the boundary:** stdin and stdout (ACP and MCP speak over them,
+  untouched); short-lived credentials only (a read-only file, or variables in
+  `static` mode); a few environment variables (`TMPDIR`, `SCCACHE_*`,
+  `CARGO_TARGET_DIR`, `AWS_*`); network traffic, which is blocked or goes through
+  nono's proxy allowlist (the profiles in use; `dev-base` is open but only a base; table below).
+- **What it protects against:** the agent reading your secrets (SSH, Keychains,
+  `~/.aws`, the credential helper), sending data to a host that is not allowed,
+  writing outside the granted directories, and widening its own sandbox (nono
+  cannot nest).
+- **What it does not:** whatever the agent writes inside a granted directory and
+  something later runs with your privileges: Git hooks, build scripts and
+  templates in the repository, `~/.claude`, the shared Cargo and mise caches.
+  `agent-audit` and the reviewed baseline are the answer for the repository; the
+  rest is under Known limits.
+
+Each part is described below: profiles, launcher, credentials, Zed, `agent-audit`.
+
 | Profile         | For                                          | Filesystem                                                                  | Network |
 | --------------- | -------------------------------------------- | --------------------------------------------------------------------------- | ------- |
 | `dev-base`      | base of the others                           | the repository read-write (`--allow-cwd`), toolchains read-only (mise, `~/.local/bin`, rustup, `~/.cargo/bin`, Git and Nushell config), Cargo registry/git, the mise cache and the agent-only caches read-write; no secrets | open |
@@ -334,6 +379,25 @@ also sets, before `exec`:
   socket in `TMPDIR`, which is why `TMPDIR` is private and the only place sockets
   are granted. One agent session at a time: the server may outlive the session
   (idle timeout). `~/.cache/sccache` and `~/.cargo/target` are not writable.
+- **nono's own temporary files.** A supervised run makes `nono-shim-<rand>` (the
+  `open` shim and a 24 MB copy of the nono binary as its helper), `nono-url-sock-<rand>`
+  (the shim's socket, served by the unsandboxed supervisor) and `.nono-<hex>.json`
+  (the capability file, `NONO_CAP_FILE`) in the `TMPDIR` nono runs with, and removes
+  them only when it exits normally. Zed ends an agent by killing its process group,
+  so each session used to leave about 25 MB in `~/.cache/agent-tmp` (seen in Zed
+  sessions and read from the nono 0.82.0 source; `just test-nono-tmp` measures it). The launcher now
+  gives nono `~/.cache/nono-run/<pid>` as `TMPDIR` (`AGENT_RUN_NONO_TMP=private`, the
+  default) and hands the command its own `TMPDIR` back through `/usr/bin/env`; the
+  pid is the launcher's, which `exec` keeps, so the next launch removes the
+  directories of dead pids and nothing else. `AGENT_RUN_NONO_TMP=shared` is the
+  previous behaviour. The files of older sessions are removed by
+  `just agent-clean --apply` (close the agents first). The sandbox can write
+  nono's directory in either mode (the `default` profile grants `$TMPDIR`,
+  `/tmp` and `/var/folders` whatever their value), so this is tidiness and
+  per-session separation, not a new boundary: the agent can replace its own
+  `open` shim, which only the sandboxed child runs, while the supervisor never
+  executes anything from there and gates every URL by the profile's `open_urls`
+  (none here: all refused).
 - **Two caches, two limits.** The interactive shell (port 4226, `~/.cache/sccache`,
   `~/.cargo/target`) keeps `sccache_cache_size` (default 50G, `[env]` of
   `~/.cargo/config.toml`); the agent cache is capped at 10G, set only by the
@@ -547,6 +611,11 @@ Found by the tests (macOS, nono 0.82.0):
   itself, and the sandbox cannot recreate it (its parent `~/.cache` is not
   writable). The launcher recreates the directories at the next start;
   `cargo clean -p <crate>` works.
+- **`nono why --self` fails inside the sandbox in `private` mode.** nono accepts a
+  capability file only under its temp roots (`TMPDIR`, `/tmp`, `/var/folders`), and
+  the agent's `TMPDIR` is `agent-tmp` while the file is in `~/.cache/nono-run/<pid>`:
+  it prints `path must be in a temp directory`. `nono why` outside the sandbox is
+  unaffected. `AGENT_RUN_NONO_TMP=shared` brings it back.
 - **Credentials last as long as the cached helper credentials** (`static`
   mode only): the launcher passes whatever remaining validity the helper returns
   (printed at start). The default `renew` mode removes that limit while the helper
