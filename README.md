@@ -112,7 +112,7 @@ Maintenance recipes (run from the source directory, through Nushell):
 | `just nushell-init`       | regenerate the Nushell vendor autoload files            |
 | `just upgrade`            | upgrade mise, chezmoi, tools, Rust, and uv tools; on Windows also the winget applications, last; stops if `chezmoi status ~/.config/mise` is not empty |
 | `just upgrade-nu <ver>`   | move Nushell to `<ver>`; restores the old version if a check fails |
-| `just agent-clean [--apply]` | list, or with `--apply` remove, the temporary files nono left in `~/.cache/agent-tmp` and `~/.cache/nono-run` (dry run by default; refuses while nono runs) (macOS, Linux) |
+| `just agent-clean [--caches] [--apply]` | list, or with `--apply` remove, the temporary files nono left in `~/.cache/agent-tmp` and `~/.cache/nono-run`; `--caches` adds the agent caches (`sccache-agent`, `cargo-target-agent`, `cargo-home-agent`) and stops the agent sccache server first (dry run by default; refuses while nono runs) (macOS, Linux) |
 | `just test-nono-tmp`      | check what nono leaves behind after each way a run can end (exit, SIGTERM, SIGKILL, process group); run outside the sandbox, with `--via launcher` for the launcher's layout, and again after a nono upgrade (macOS, Linux) |
 | `just test-agent`         | regression tests of the agent launcher environment (sccache) and of `agent-audit` (reviewed baseline); temporary directories only (macOS, Linux) |
 | `just nu-lint [paths...]` | write a Markdown report of `nu --ide-check` diagnostics (scripts and rendered config, or the given files and directories); exit 1 on any error |
@@ -322,7 +322,8 @@ Zed (or a terminal)
   `agent-audit` and `agent-clean`, which you run yourself.
 - **Inside:** the agent and everything it starts. It writes the repository, `~/.claude`
   (`dev-frontier`), its own caches (`sccache-agent`, `cargo-target-agent`,
-  `agent-tmp`), and the shared Cargo registry/git and mise cache. The rest of
+  `cargo-home-agent`, `agent-tmp`), and the mise cache, which your own mise
+  shares. Your `~/.cargo` is read-only (`bin` and `config.toml`). The rest of
   `$HOME` is not granted (the home directory is not even listable), apart from
   the read-only toolchain paths, and the secrets are not granted at all.
 - **What crosses the boundary:** stdin and stdout (ACP and MCP speak over them,
@@ -336,7 +337,7 @@ Zed (or a terminal)
   cannot nest).
 - **What it does not:** whatever the agent writes inside a granted directory and
   something later runs with your privileges: Git hooks, build scripts and
-  templates in the repository, `~/.claude`, the shared Cargo and mise caches.
+  templates in the repository, `~/.claude`, the mise cache.
   `agent-audit` and the reviewed baseline are the answer for the repository; the
   rest is under Known limits.
 
@@ -344,7 +345,7 @@ Each part is described below: profiles, launcher, credentials, Zed, `agent-audit
 
 | Profile         | For                                          | Filesystem                                                                  | Network |
 | --------------- | -------------------------------------------- | --------------------------------------------------------------------------- | ------- |
-| `dev-base`      | base of the others                           | the repository read-write (`--allow-cwd`), toolchains read-only (mise, `~/.local/bin`, rustup, `~/.cargo/bin`, Git and Nushell config), Cargo registry/git, the mise cache and the agent-only caches read-write; no secrets | open |
+| `dev-base`      | base of the others                           | the repository read-write (`--allow-cwd`), toolchains read-only (mise, `~/.local/bin`, rustup, `~/.cargo/bin`, Git and Nushell config; `~/.cargo` only `bin` and `config.toml`), the mise cache and the agent-only caches (sccache, Cargo target, `CARGO_HOME`) read-write; no secrets | open |
 | `dev-tools`     | tool servers: the Nushell MCP server Zed starts for its own agent | as `dev-base`                                                               | blocked, except `localhost:4227` (sccache) |
 | `dev-local`     | an agent that talks to the local LLM (`mlxcel serve`) | as `dev-base`                                                      | blocked, except `localhost:<local_llm_port>` (default 8080) and `localhost:4227` |
 | `dev-frontier`  | Claude Code on Bedrock (profile `poste`)     | `dev-base` + `~/.claude` and `~/.claude.json` read-write + one secret-free AWS config | through nono's proxy: Bedrock runtime, Bedrock and STS of the region, `crates.io`, `index.crates.io`, `static.crates.io`, `github.com`; plus `localhost:4227` |
@@ -403,6 +404,21 @@ also sets, before `exec`:
   `open` shim, which only the sandboxed child runs, while the supervisor never
   executes anything from there and gates every URL by the profile's `open_urls`
   (none here: all refused).
+- **Cargo home.** The agent has its own `CARGO_HOME=~/.cache/cargo-home-agent`
+  (registry index, downloaded crates, git checkouts, `cargo cache`); your `~/.cargo`
+  is not writable in the sandbox (`cargo cache --autoclean` run by the agent changed
+  your cache before). Cargo still reads your `~/.cargo/config.toml` (read-only):
+  `$HOME` is an ancestor of every repository, and Cargo reads `.cargo/config.toml`
+  in all of them, so `rustc-wrapper` keeps pointing at sccache, while
+  `CARGO_TARGET_DIR` and `SCCACHE_*` from the launcher win over the file (checked
+  with a scratch crate and `cargo config get`). Toolchains come through the
+  rustup proxies in `~/.cargo/bin` and `~/.rustup`, read-only, whatever `CARGO_HOME`
+  is. The agent's `CARGO_HOME/bin` is not on `PATH`: `cargo install` does not work
+  in the sandbox, install tools with mise. mise exports no `CARGO_HOME`; a
+  `CARGO_HOME` in a mise `[env]` (also in a parent `mise.toml`) would override the
+  launcher's, and `just doctor` warns about it. `~/.cargo/credentials.toml` is not
+  granted. `just agent-clean --caches` removes this directory and the other two
+  agent caches.
 - **Two caches, two limits.** The interactive shell (port 4226, `~/.cache/sccache`,
   `~/.cargo/target`) keeps `sccache_cache_size` (default 50G, `[env]` of
   `~/.cargo/config.toml`); the agent cache is capped at 10G, set only by the
@@ -518,7 +534,7 @@ terminal that starts the launcher); nothing else changes.
   agent: two instances is normal, and each runs under the profile of its client.
 
 **`agent-audit`.** The sandbox does not stop what the agent writes inside the
-repository, in `~/.claude` and in the shared Cargo caches, and that runs later
+repository, in `~/.claude` and in the mise cache, and that runs later
 with your privileges. After a session, outside the sandbox and inside the
 repository, run `agent-audit`: it returns `{kind, item}` rows for Git hooks,
 local Git config keys that run programs (`core.hooksPath`, `core.fsmonitor`,
@@ -544,8 +560,9 @@ reviewed:
 - **Why outside nono, and why that location.** The marker is your decision, so the
   agent must not be able to write it. No profile grants `~/.local/state/agent-audit`
   or a parent (`~/.local/bin` and `~/.local/state/mise` are read-only; checked with
-  `nono why --self --path ... --op write`); `~/.cache`, `~/.claude` and `~/.cargo`
-  are writable and are not used. The command refuses when `NONO_CAP_FILE` is set,
+  `nono why --self --path ... --op write`); `~/.cache` and `~/.claude` are
+  writable and are not used (`~/.cargo` is read-only now, and not a place for state
+  either). The command refuses when `NONO_CAP_FILE` is set,
   when the home directory cannot be listed, when stdin is not a terminal (it asks
   for a `y`: a pipe or a script cannot answer), outside the chezmoi source, on a
   detached HEAD, and when the work tree is not exactly HEAD. Never add a grant for
@@ -553,7 +570,7 @@ reviewed:
 - **What it guarantees.** One commit of one repository is what you reviewed. It
   does not say the applied configuration equals it (an unapplied commit, or a
   changed `~/.claude`, still shows as `claude-config`), nor that anything outside
-  the dotfiles (`~/.claude.json`, the shared Cargo caches) is safe.
+  the dotfiles (`~/.claude.json`, the mise cache) is safe.
 - **A tree is HEAD only if** `git status` against a throw-away index built from
   HEAD is empty, untracked and ignored files included (chezmoi reads them; a
   `.DS_Store` is ignored). The real index is not used: `assume-unchanged`,
@@ -598,10 +615,16 @@ Found by the tests (macOS, nono 0.82.0):
   chezmoi, but only for files chezmoi manages. On macOS and Linux no unsandboxed
   Claude reads `~/.claude` from Zed anymore (there is no `claude-acp` entry), but a
   `claude` started by hand in a terminal still does.
-- **Shared Cargo state is a persistence channel.** `~/.cargo/registry`,
-  `~/.cargo/git` and the mise cache are read-write and also used by your builds
-  outside the sandbox; `agent-audit` cannot see them. (The target directory and
-  the sccache cache are agent-only.)
+- **The mise cache is a persistence channel.** `~/.cache/mise` (macOS:
+  `~/Library/Caches/mise`) is read-write and also used by your own mise;
+  `agent-audit` cannot see it. Cargo is not shared any more: the target
+  directory, the sccache cache and `CARGO_HOME` are agent-only.
+- **Cargo in the sandbox starts from nothing.** The first build downloads the
+  crates again (its own `CARGO_HOME`), and the first round of sccache lookups
+  misses because the crate sources are at another path. `cargo install` does not
+  work (nothing under `~/.cargo` is writable, `CARGO_HOME/bin` is not on `PATH`):
+  install tools with mise. `cargo cache` acts on the agent's directory, not on
+  yours.
 - **`dev-base` has open network** (a profile cannot lift an inherited block, so
   the base cannot block). Use `dev-tools` or `dev-local` for anything that does
   not need the network.

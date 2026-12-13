@@ -157,7 +157,7 @@ When it ends, open a new terminal, go to `<clone>` and run `just doctor`: every 
 
 If the thread cannot authenticate, see the `poste` entries of the troubleshooting section.
 
-**The Linux sandbox is not verified yet.** `Claude (nono)` uses nono's Landlock backend, but the sandbox tests (README, "Agent sandbox") have so far been run on macOS only: Landlock does not mediate pathname sockets, for example. The credential renewal and the per-launch nono directories (`~/.cache/nono-run`) were measured on macOS only too. Until the Linux phase, `mcp__nushell__evaluate` still asks before each call here (it is allowed without a prompt on macOS only). `mcp.nu` still refuses to start outside a sandbox: if the Nushell MCP server fails to start in a thread, run it through the launcher in a terminal to see why: `nu --no-config-file ~/.local/bin/agent-run.nu dev-tools ~/.local/bin/nu --config ~/.config/nushell/mcp.nu --mcp`.
+**The Linux sandbox is not verified yet.** `Claude (nono)` uses nono's Landlock backend, but the sandbox tests (README, "Agent sandbox") have so far been run on macOS only: Landlock does not mediate pathname sockets, for example. The credential renewal, the per-launch nono directories (`~/.cache/nono-run`) and the agent's own Cargo home (`~/.cache/cargo-home-agent`) were measured on macOS only too. Until the Linux phase, `mcp__nushell__evaluate` still asks before each call here (it is allowed without a prompt on macOS only). `mcp.nu` still refuses to start outside a sandbox: if the Nushell MCP server fails to start in a thread, run it through the launcher in a terminal to see why: `nu --no-config-file ~/.local/bin/agent-run.nu dev-tools ~/.local/bin/nu --config ~/.config/nushell/mcp.nu --mcp`.
 
 ## After the apply
 

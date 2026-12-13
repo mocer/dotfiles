@@ -34,7 +34,7 @@ upgrade-nu version:
 nu-lint *paths:
     nu scripts/nu-lint.nu {{paths}}
 
-# Remove the temporary files nono left behind in ~/.cache/agent-tmp and ~/.cache/nono-run (dry run; add --apply to delete; refuses while nono runs) (macOS, Linux).
+# Remove the temporary files nono left behind in ~/.cache/agent-tmp and ~/.cache/nono-run; --caches adds the agent caches (sccache, target, CARGO_HOME) (dry run; add --apply to delete; refuses while nono runs) (macOS, Linux).
 agent-clean *flags:
     nu scripts/agent-clean.nu {{flags}}
 

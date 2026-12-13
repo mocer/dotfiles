@@ -70,6 +70,10 @@ def main [--skip-activation] {
         for name in $wanted {
             $results = ($results | append (warn-unless ($profiles | path join $"($name).json" | path exists) $"nono profile ($name)" "chezmoi apply"))
         }
+        # The agent has its own CARGO_HOME (agent-run.nu): no profile may still grant
+        # the shared Cargo caches, and nothing may set another CARGO_HOME for it.
+        $results = ($results | append (cargo-grant-warnings $profiles $wanted))
+        $results = ($results | append (cargo-home-warnings))
     }
 
     # The Nushell MCP server must expose only the agent-safe module (nu --mcp loads
@@ -123,6 +127,28 @@ def check [ok: bool, label: string, hint: string = ""]: nothing -> record {
 # Like `check`, but a missing item is only a warning (it never fails the run).
 def warn-unless [ok: bool, label: string, hint: string]: nothing -> record {
     if $ok { {ok: true, label: $label, hint: ""} } else { {ok: true, warn: true, label: $"($label): missing, run ($hint)", hint: ""} }
+}
+
+# Rendered profiles that still grant ~/.cargo/registry or ~/.cargo/git (any mode): an
+# older apply. A profile that is not rendered yet is reported by the check above.
+def cargo-grant-warnings [profiles: string, wanted: list<string>]: nothing -> list<record> {
+    $wanted | each {|name|
+        let file = ($profiles | path join $"($name).json")
+        let grants = (if ($file | path exists) { try { open $file | get -o filesystem | default {} | to json --raw } catch { "" } } else { "" })
+        if $grants =~ '\.cargo/(registry|git)' {
+            {ok: true, warn: true, label: $"nono profile ($name) still grants ~/.cargo/registry or ~/.cargo/git: run chezmoi apply", hint: ""}
+        }
+    } | compact
+}
+
+# `mise env` where the dotfiles are (the working directory: just runs the script in the
+# source directory) must not set CARGO_HOME: the launcher's value for the agent would
+# be one of two. Only the name is looked at, never a value.
+def cargo-home-warnings []: nothing -> list<record> {
+    let names = (try { ^mise env --json | from json | columns } catch { [] })
+    if "CARGO_HOME" in $names {
+        [{ok: true, warn: true, label: "mise env sets CARGO_HOME here (value not shown): the agent's own CARGO_HOME, set by the launcher, may be overridden where mise is active; remove it from the mise [env], also in a parent mise.toml", hint: ""}]
+    } else { [] }
 }
 
 # What the launcher needs from ~/.local/bin/nono, as warnings (nono is not yet the only

@@ -257,13 +257,13 @@ def launcher-fixture [ctx: record]: nothing -> record {
     mkdir $lbin $stubs $repo ($ctx.home | path join ".config" "nono") ($nono_bin | path dirname)
     cp $LAUNCHER ($lbin | path join "agent-run.nu")
     cp $CREDS ($lbin | path join "agent-creds.nu")
-    "#!/bin/sh\necho \"$@\" > \"$FAKE_NONO_LOG\"\nprintf \"%s %s\" \"$$\" \"$TMPDIR\" > \"$FAKE_NONO_LOG.proc\"\nwhile [ \"$1\" != \"--\" ]; do shift; done\nshift\nexec \"$@\"\n" | save --force $nono_bin
+    "#!/bin/sh\necho \"$@\" > \"$FAKE_NONO_LOG\"\nprintf \"%s %s\" \"$$\" \"$TMPDIR\" > \"$FAKE_NONO_LOG.proc\"\nif [ -d \"$CARGO_HOME\" ]; then s=exists; else s=missing; fi\nprintf \"%s %s\" \"$CARGO_HOME\" \"$s\" > \"$FAKE_NONO_LOG.cargo\"\nwhile [ \"$1\" != \"--\" ]; do shift; done\nshift\nexec \"$@\"\n" | save --force $nono_bin
     "#!/bin/sh\nread l\necho \"got:$l\"\nn=0\nif [ -n \"$AGENT_AWS_CREDENTIALS_FILE\" ]; then\n  cp=\"$(sed -n 's/^credential_process = //p' \"$AWS_CONFIG_FILE\")\"\n  n=$(sh -c \"$cp\" | grep -c AKIATEST)\nfi\necho \"creds-file:$n\"\necho \"static-key:$AWS_ACCESS_KEY_ID\"\n" | save --force ($stubs | path join "agent.sh")
     "#!/bin/sh\necho \"tmpdir:$TMPDIR\"\n" | save --force ($stubs | path join "tmp.sh")
     ^chmod +x $nono_bin ($stubs | path join "agent.sh") ($stubs | path join "tmp.sh")
     let line = (open --raw $AWS_CONFIG_TMPL | lines | where {|l| $l starts-with "credential_process = " } | first)
     $"[profile claude-code]\nregion = eu-central-1\n($line)\n" | save --force ($ctx.home | path join ".config" "nono" "aws-config")
-    {lbin: $lbin, stubs: $stubs, repo: $repo, nono_bin: $nono_bin, nono_log: ($ctx.home | path join "nono.log"), proc_log: ($ctx.home | path join "nono.log.proc")}
+    {lbin: $lbin, stubs: $stubs, repo: $repo, nono_bin: $nono_bin, nono_log: ($ctx.home | path join "nono.log"), proc_log: ($ctx.home | path join "nono.log.proc"), cargo_log: ($ctx.home | path join "nono.log.cargo")}
 }
 
 def run-launcher [ctx: record, l: record, profile: string, --env-extra: record = {}, --stdin: string = "", --agent: string = "agent.sh"]: nothing -> record {
@@ -295,14 +295,14 @@ def dead-pid [ctx: record]: nothing -> int {
 
 # agent-clean in the fixture: HOME, and a `ps` stub that lists the given nono
 # processes (none by default) or fails.
-def run-clean [ctx: record, --ps: string = "", --apply]: nothing -> record {
+def run-clean [ctx: record, --ps: string = "", --apply, --caches]: nothing -> record {
     let bin = ($ctx.home | path join "psbin")
     mkdir $bin
     $"#!/bin/sh\n($ps)\n" | save --force ($bin | path join "ps")
     ^chmod +x ($bin | path join "ps")
-    let flag = (if $apply { " --apply" } else { "" })
+    let flag = ([(if $apply { "--apply" }) (if $caches { "--caches" })] | compact | str join " ")
     with-env {HOME: $ctx.home, PATH: $"($bin):/usr/bin:/bin"} {
-        ^$nu.current-exe --no-config-file -c $"source \"($CLEAN)\"; main($flag) | to json" | complete
+        ^$nu.current-exe --no-config-file -c $"source \"($CLEAN)\"; main ($flag) | to json" | complete
     }
 }
 
@@ -318,6 +318,32 @@ def stale-tmp-fixture [ctx: record]: nothing -> record {
     "keep" | save --force ($decoy | path join "precious")
     ^ln -s $decoy ($tmp | path join "nono-shim-Link99")
     {tmp: $tmp, run: $run, decoy: $decoy}
+}
+
+# The agent caches, and what is yours and must never be touched, in the fixture home;
+# a sccache stub at ~/.local/bin/sccache logs the port and the arguments of each call.
+def caches-fixture [ctx: record]: nothing -> record {
+    let cache = ($ctx.home | path join ".cache")
+    let agent = {
+        sccache_agent: ($cache | path join "sccache-agent")
+        target: ($cache | path join "cargo-target-agent" "proj-12345678")
+        cargo_home: ($cache | path join "cargo-home-agent")
+    }
+    let yours = {
+        sccache: ($cache | path join "sccache")
+        registry: ($ctx.home | path join ".cargo" "registry")
+        cargo_target: ($ctx.home | path join ".cargo" "target")
+        rustup: ($ctx.home | path join ".rustup")
+    }
+    for d in (($agent | values) | append ($yours | values)) {
+        mkdir $d
+        "x" | save --force ($d | path join "file")
+    }
+    mkdir ($ctx.home | path join ".local" "bin")
+    let stub = ($ctx.home | path join ".local" "bin" "sccache")
+    "#!/bin/sh\necho \"$SCCACHE_SERVER_PORT $*\" >> \"$HOME/sccache.calls\"\n" | save --force $stub
+    ^chmod +x $stub
+    {agent: $agent, yours: $yours, calls: ($ctx.home | path join "sccache.calls")}
 }
 
 def start-supervisor [ctx: record, pid: int, ...flags: string]: nothing -> int {
@@ -675,6 +701,71 @@ def cases []: nothing -> list<record> {
             let other = (run-clean $ctx --ps "echo \" 4243 /x/nono-open-url-helper\"")
             expect ($other.exit_code == 0) "a helper copy was taken for nono"
             expect ($fx.tmp | path join "nono-shim-AbC123" | path exists) "something was removed"
+        }}
+        # Cargo isolation: the agent has its own CARGO_HOME ------------------------
+        {name: "cargo: the agent gets its own CARGO_HOME, created before nono starts; ~/.cargo is not created", run: {|ctx|
+            let agent = (nu --no-config-file -c $"source '($LAUNCHER)'; agent-env '/home/u' '/home/u/Repos/h/o/proj' | to json" | from json)
+            expect ($agent.CARGO_HOME == "/home/u/.cache/cargo-home-agent") $"CARGO_HOME is ($agent.CARGO_HOME)"
+            setup-helper $ctx [(creds-json 1 1hr)]
+            let l = (launcher-fixture $ctx)
+            let r = (run-launcher $ctx $l "dev-tools" --agent "tmp.sh")
+            expect ($r.exit_code == 0) $"launcher failed: ($r.stderr)"
+            let seen = (open --raw $l.cargo_log | split row " ")
+            expect ($seen.0 == ($ctx.home | path join ".cache" "cargo-home-agent")) $"nono saw CARGO_HOME ($seen.0)"
+            expect ($seen.1 == "exists") "the directory did not exist when nono started"
+            expect (not ($ctx.home | path join ".cargo" | path exists)) "the launcher created ~/.cargo"
+        }}
+        {name: "cargo: dev-base grants nothing writable under ~/.cargo and the agent CARGO_HOME; the other profiles grant nothing of ~/.cargo", run: {|ctx|
+            let json = {|file| open --raw ($ROOT | path join "dot_config" "nono" "profiles" $file) | split row "*/ -}}" | last }
+            let base = (do $json "dev-base.json.tmpl")
+            let allow = ($base | parse --regex '(?s)"allow":\s*\[(?<list>.*?)\n    \]' | get -o 0.list | default "")
+            expect ($allow =~ 'cargo-home-agent') "the agent CARGO_HOME is not granted read-write"
+            expect (not ($allow =~ '\.cargo')) $"a writable grant under ~/.cargo: ($allow)"
+            expect (not ($base =~ '\.cargo/(registry|git)')) "the shared registry or git cache is still granted"
+            expect (not ($base =~ 'credentials')) "credentials.toml is in the grants"
+            # What stays readable: the rustup proxies, the toolchains, the config (rustc-wrapper).
+            expect (($base =~ '"\$HOME/\.cargo/bin"') and ($base =~ '"\$HOME/\.rustup"') and ($base =~ '"\$HOME/\.cargo/config\.toml"')) "a read grant the build needs is gone"
+            for f in ["dev-tools" "dev-local" "dev-frontier"] {
+                expect (not ((do $json $"($f).json.tmpl") =~ '\.cargo')) $"($f) grants something under ~/.cargo"
+            }
+        }}
+        {name: "agent-clean --caches: a dry run lists the three agent caches and removes nothing; without --caches they are not listed", run: {|ctx|
+            let fx = (caches-fixture $ctx)
+            let r = (run-clean $ctx --caches)
+            expect ($r.exit_code == 0) $"agent-clean failed: ($r.stderr)"
+            let rows = ($r.stdout | from json | where kind == "agent-cache")
+            expect (($rows | length) == 3 and ($rows | where action == "remove" | length) == 3) $"expected three agent-cache rows: ($rows)"
+            expect (($fx.agent | values | all {|d| $d | path join "file" | path exists })) "a dry run removed something"
+            expect (not ($fx.calls | path exists)) "a dry run stopped the sccache server"
+            let plain = (run-clean $ctx)
+            expect (($plain.stdout | from json | where kind == "agent-cache" | length) == 0) "the agent caches are listed without --caches"
+        }}
+        {name: "agent-clean --caches --apply removes only the three agent caches, stops the agent sccache first; --apply alone leaves them", run: {|ctx|
+            let fx = (caches-fixture $ctx)
+            let alone = (run-clean $ctx --apply)
+            expect ($alone.exit_code == 0) $"agent-clean failed: ($alone.stderr)"
+            expect (($fx.agent | values | all {|d| $d | path join "file" | path exists })) "--apply alone touched an agent cache"
+            expect (not ($fx.calls | path exists)) "--apply alone stopped the sccache server"
+            let r = (run-clean $ctx --caches --apply)
+            expect ($r.exit_code == 0) $"agent-clean failed: ($r.stderr)"
+            expect ($r.stderr =~ "stopped the agent sccache server on port 4227") $"the server stop is not reported: ($r.stderr)"
+            expect ((open --raw $fx.calls | str trim) == "4227 --stop-server") $"sccache was called as: (open --raw $fx.calls)"
+            expect (($fx.agent | values | all {|d| not ($d | path exists) })) "an agent cache is still there"
+            expect (($fx.yours | values | all {|d| $d | path join "file" | path exists })) "something of yours was removed"
+        }}
+        {name: "agent-clean --caches refuses while nono runs; a symbolic link in place of a cache is left, its target too", run: {|ctx|
+            let fx = (caches-fixture $ctx)
+            let busy = (run-clean $ctx --caches --apply --ps "echo \" 4242 /x/mise/installs/nono/0.82.0/nono\"")
+            expect ($busy.exit_code != 0 and ($busy.stderr =~ "nono is running")) $"not refused: ($busy.stderr)"
+            expect (($fx.agent | values | all {|d| $d | path join "file" | path exists }) and not ($fx.calls | path exists)) "a refused run removed something or stopped the server"
+            # cargo-home-agent as a link to a directory of yours.
+            rm --recursive --force $fx.agent.cargo_home
+            ^ln -s $fx.yours.registry $fx.agent.cargo_home
+            let r = (run-clean $ctx --caches --apply)
+            expect ($r.exit_code == 0) $"agent-clean failed: ($r.stderr)"
+            expect ($r.stderr =~ "symbolic link") $"the link is not reported: ($r.stderr)"
+            expect (($fx.yours.registry | path join "file" | path exists) and ($fx.agent.cargo_home | path type) == "symlink") "the link or its target was removed"
+            expect (not ($fx.agent.sccache_agent | path exists)) "the other agent caches were not removed"
         }}
         {name: "creds config: credential_process prints the file in renew mode, the variables in static mode, fails without either", run: {|ctx|
             let line = (open --raw $AWS_CONFIG_TMPL | lines | where {|l| $l starts-with "credential_process = " } | first | str replace "credential_process = " "")

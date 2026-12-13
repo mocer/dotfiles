@@ -98,7 +98,7 @@ def --wrapped main [
     # The agent's build state (own sccache, target dir, TMPDIR, server port, size
     # limit): see agent-env. The directories must exist before the sandbox starts.
     let env_vars = (agent-env $nu.home-dir $cwd)
-    mkdir $env_vars.SCCACHE_DIR $env_vars.CARGO_TARGET_DIR $env_vars.TMPDIR
+    mkdir $env_vars.SCCACHE_DIR $env_vars.CARGO_TARGET_DIR $env_vars.CARGO_HOME $env_vars.TMPDIR
     # Empty config and data home of `nu --mcp` (--config-home, XDG_DATA_HOME in the
     # Zed settings): without it the server loads the interactive autoload. It must
     # exist and stay empty, or Nushell writes an env.nu into it.
@@ -200,6 +200,15 @@ def pid-alive [pid: int]: nothing -> bool {
 # The sccache client and server talk through a Unix socket in the temp dir: a
 # private TMPDIR keeps that grant away from the sockets of other applications
 # (the shared one is under /var/folders). The profiles grant it, sockets included.
+#
+# CARGO_HOME is the agent's own (registry index, downloaded crates, git checkouts,
+# cargo-cache): nothing under your ~/.cargo is writable in the sandbox. Cargo still
+# reads ~/.cargo/config.toml (rustc-wrapper) because $HOME is an ancestor of the
+# repository, and rustup finds its toolchains through RUSTUP_HOME (~/.rustup,
+# read-only) whatever CARGO_HOME is. CARGO_HOME/bin is not on PATH, so `cargo install`
+# does not work in the sandbox. mise exports no CARGO_HOME today, so this value is
+# the only one; a CARGO_HOME in a mise [env] (also from a parent config such as
+# ~/Repos/mise.toml) would change that, and `just doctor` checks for it.
 def agent-env [home: string, project: string]: nothing -> record {
     let cache = ($home | path join ".cache")
     # One target directory per project, below the directory the profiles grant: the
@@ -212,6 +221,7 @@ def agent-env [home: string, project: string]: nothing -> record {
         TMPDIR: ($cache | path join "agent-tmp")
         SCCACHE_DIR: ($cache | path join "sccache-agent")
         CARGO_TARGET_DIR: ($cache | path join "cargo-target-agent" $slug)
+        CARGO_HOME: ($cache | path join "cargo-home-agent")
         SCCACHE_SERVER_PORT: "4227"
         SCCACHE_IDLE_TIMEOUT: "600"
         SCCACHE_CACHE_SIZE: "10G"
