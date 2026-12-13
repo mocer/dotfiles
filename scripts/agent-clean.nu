@@ -36,7 +36,7 @@ def main [
     }
     let running = (nono-processes)
     if ($running | is-not-empty) {
-        error make {msg: $"agent-clean: nono is running \(pid ($running | str join ', ')\): close the agents (Zed) first, then run it again"}
+        error make {msg: $"agent-clean: nono is running \(pid ($running | str join ', ')\): close the agents \(Zed\) first, then run it again"}
     }
 
     let tmp = ($nu.home-dir | path join ".cache" "agent-tmp")
