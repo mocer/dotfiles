@@ -1,0 +1,16 @@
+# AI agents and local models. Applied on every profile where the OS allows it:
+# this phase changes no behaviour; gating them to the poste profile is a later decision.
+# The `os` option restricts an entry to some OSes.
+
+[tools]
+"github:lablup/mlxcel" = { version = "0.9.0", os = [
+  "macos",
+] } # Local LLM inference; macOS only: Apple Silicon (MLX). Linux assets need CUDA 13 or ROCm, none for Windows
+"github:nolabs-ai/nono" = { version = "0.83.0", os = [
+  "macos",
+  "linux",
+] } # Kernel sandbox for agents (Seatbelt, Landlock); no native Windows release
+"github:agentclientprotocol/claude-agent-acp" = { version = "0.114.0", os = [
+  "macos",
+  "linux",
+] } # ACP adapter for Claude Code (also ships `claude`); run by agent-run.nu, which has no Windows support

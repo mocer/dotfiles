@@ -194,7 +194,7 @@ App Installer is pinned, so the upgrade skips it. The Microsoft Store updates it
 - A failed Git or ssh command that prints `Load key "...pub": invalid format` followed by `Permission denied (publickey)` means ssh found no matching key in the agent. It is the same cause.
 - Run `ssh-add -l` in PowerShell, not in Git Bash.
 
-**A `cargo:` tool compiles for a long time.** Some tools of `conf.d/cargo.toml` have no Windows binaries, so `mise install` builds them from source with the MSVC Build Tools. That is expected and the first build can take many minutes. sccache caches the compilation, so reruns are fast. If the install is interrupted, run `mise install` again; a tool that fails only produces a warning, and `just doctor` lists what is missing.
+**A `cargo:` tool compiles for a long time.** Some `cargo:` tools of `conf.d/` have no Windows binaries, so `mise install` builds them from source with the MSVC Build Tools. That is expected and the first build can take many minutes. sccache caches the compilation, so reruns are fast. If the install is interrupted, run `mise install` again; a tool that fails only produces a warning, and `just doctor` lists what is missing.
 
 **The terminal closes during the winget step.** An application of the running terminal (Alacritty) was upgraded. Everything before that step already finished; reopen the terminal.
 

@@ -55,6 +55,8 @@ def main [--skip-activation] {
     let pinned = (open ($nu.home-dir | path join ".config" "mise" "config.toml") | get tools | get $NU_TOOL)
     $results = ($results | append (check ($running == $pinned) $"nu ($running) matches the pin ($pinned)" "just upgrade-nu <version>"))
 
+    $results = ($results | append (duplicate-key-warnings))
+
     $results = ($results | append (check ($nu.home-dir | path join ".config" "git" "ignore" | path exists) "global Git ignore"))
 
     # Agent sandbox (nono): a warning, not a failure, until it is the default way to run agents.
@@ -151,6 +153,36 @@ def cargo-home-warnings []: nothing -> list<record> {
     } else { [] }
 }
 
+# The version mise requests for <tool>, wherever the configuration declares it; null when
+# it is not declared (for example nono on Windows).
+def mise-pin [tool: string]: nothing -> any {
+    let out = (^mise ls --json $tool | complete)
+    if $out.exit_code != 0 { return null }
+    try { $out.stdout | from json | get -o 0.requested_version } catch { null }
+}
+
+# A tool key declared in more than one mise configuration file: mise silently keeps one
+# of them, so a leftover file (for example an old conf.d/cargo.toml) hides a bump.
+# Warning with the key names only.
+def duplicate-key-warnings []: nothing -> list<record> {
+    let out = (^mise config ls --json | complete)
+    if $out.exit_code != 0 { return [] }
+    let home = ($nu.home-dir | path join ".config" "mise")
+    let dups = ($out.stdout | from json
+        | where {|c| ($c.path | path expand | str starts-with ($home | path expand)) }
+        | each {|c| $c.tools | wrap tool | insert file ($c.path | path basename) }
+        | flatten
+        | group-by tool
+        | transpose tool rows
+        | where {|r| ($r.rows | length) > 1 }
+        | each {|r| $"($r.tool) \(($r.rows.file | str join ', '))" })
+    if ($dups | is-empty) {
+        [{ok: true, label: "no tool declared in two mise configuration files", hint: ""}]
+    } else {
+        [{ok: true, warn: true, label: $"tool declared in more than one file of ~/.config/mise: ($dups | str join '; ')", hint: ""}]
+    }
+}
+
 # What the launcher needs from ~/.local/bin/nono, as warnings (nono is not yet the only
 # way to run agents): the link exists, its target is still installed (mise prunes an
 # old version after an upgrade), and its version is the pin of the mise configuration.
@@ -164,7 +196,7 @@ def nono-warnings [link: string]: nothing -> list<record> {
     if not ($link | path exists) {
         return [{ok: true, warn: true, label: $"~/.local/bin/nono points to a missing install \(pruned by mise?\): run mise install, then ($fix)", hint: ""}]
     }
-    let pin = (try { open ($nu.home-dir | path join ".config" "mise" "config.toml") | get tools | get $NONO_TOOL } catch { null })
+    let pin = (mise-pin $NONO_TOOL)
     if $pin == null { return [] }
     let running = (do { ^$link --version } | complete | get stdout | parse --regex '(\d+\.\d+\.\d+)' | get -o 0.capture0 | default "unknown")
     if $running == $pin {

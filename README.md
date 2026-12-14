@@ -160,7 +160,7 @@ Same path on every OS:
 
 | File                         | Content                                                  |
 | ---------------------------- | -------------------------------------------------------- |
-| `~/.config/mise/`            | tool versions: `config.toml` and `conf.d/*.toml`         |
+| `~/.config/mise/`            | tool versions: `config.toml` (bootstrap) and `conf.d/*.toml` (one file per function) |
 | `~/.config/nono/profiles/`   | nono sandbox profiles `dev-base`, `dev-tools`, `dev-local`, `dev-frontier` (macOS, Linux; `dev-frontier` profile `poste` only) |
 | `~/.local/bin/agent-run.nu`  | launcher that runs an agent inside a nono profile        |
 | `~/.config/nono/aws-config`  | secret-free AWS config for the sandboxed Claude (macOS, Linux; profile `poste` only) |
@@ -179,12 +179,32 @@ Same path on every OS:
 
 ## Tools
 
-Tools are pinned to explicit versions in `dot_config/mise/config.toml`
-(always applied), `conf.d/cargo.toml` (always applied), or a profile file.
-Backend policy: registry short name or `aqua:`/`github:` first; `cargo:` only
-for crates without release binaries for macOS, Linux, and Windows. Those live
-in `conf.d/cargo.toml` and are installed by cargo-binstall, or built from
-source when no binary exists.
+Tools are pinned to explicit versions, one file per function:
+
+| File (`dot_config/mise/`) | Function                                                  | Applied                                  |
+| ------------------------- | --------------------------------------------------------- | ---------------------------------------- |
+| `config.toml`             | bootstrap (Nushell, cargo-binstall, gh, sccache), `just`, `ghr`, the backend policy | always                    |
+| `conf.d/shell.toml`       | carapace, starship, atuin, zoxide, usage                  | always                                   |
+| `conf.d/editor.toml`      | taplo, markdown-oxide, just-lsp, docker-language-server   | always                                   |
+| `conf.d/helix.toml.tmpl`  | Helix (macOS-only postinstall, hence a template)          | always                                   |
+| `conf.d/dev.toml`         | jj, git-cliff, command-line utilities, Deno, sops, rage   | always                                   |
+| `conf.d/rust.toml`        | Cargo subcommands: test, audit, coverage, edit            | always                                   |
+| `conf.d/python.toml`      | Python, uv, ruff, ty                                      | always                                   |
+| `conf.d/agent.toml`       | nono, claude-agent-acp (macOS, Linux), mlxcel (macOS)     | every profile, restricted by `os`        |
+| `conf.d/poste.toml`       | work tools                                                | profile `poste`                          |
+| `conf.d/mobile.toml`      | Android and Java tools                                    | profile `mobile`                         |
+
+The files are plain TOML: an OS restriction is the mise `os` option, so that
+`mise upgrade --bump` writes the new version back and `chezmoi re-add` keeps it
+(`re-add` does not update templates). `helix.toml.tmpl` is the exception: bump
+Helix by hand there.
+
+Backend policy, written once in `config.toml`: registry short name or
+`aqua:`/`github:` first; `cargo:` only for crates without release binaries for
+macOS, Linux, and Windows; cargo-binstall installs a release when there is one,
+otherwise the crate is built from source. A tool lives in the file of its
+function, whatever its backend. `chezmoi apply` removes the old
+`conf.d/cargo.toml` (`.chezmoiremove`).
 
 | Area                 | Tools                                                           |
 | -------------------- | --------------------------------------------------------------- |
@@ -690,6 +710,7 @@ Zed rewrites its settings file when settings change from the UI: run
 ├── .chezmoidata/               # bedrock.toml, mpv.toml
 ├── .chezmoiexternal.toml.tmpl  # alacritty-theme clone; pinned Nushell agent skill (poste)
 ├── .chezmoiignore              # profile and per-OS gating
+├── .chezmoiremove              # targets that moved: removed on apply
 ├── .chezmoiscripts/            # run_onchange install, links, Nushell init, mobile targets
 ├── .chezmoitemplates/          # shared templates: nushell, alacritty, zed, helix, gh, mpv, helpers
 ├── AppData/Roaming/            # Windows targets (include the shared templates)
