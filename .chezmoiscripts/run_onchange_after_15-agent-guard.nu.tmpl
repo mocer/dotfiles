@@ -1,0 +1,9 @@
+{{ if ne .chezmoi.os "windows" -}}
+{{ template "nu-shebang" . }}
+# Build tools/agent-guard and install ~/.local/bin/agent-guard (macOS, Linux).
+# After 10-refresh-links: the Cargo configuration points rustc-wrapper to the
+# ~/.local/bin/sccache link that script creates. Re-runs when the crate changes:
+#   crate  {{ template "agent-guard-hash" . }}
+# A missing cargo or a failed build only warns (exit 0); `just doctor` reports it.
+^$nu.current-exe {{ joinPath .chezmoi.sourceDir "scripts" "agent-guard.nu" | toJson }}
+{{ end -}}

@@ -11,6 +11,9 @@ const UNIX_LINKED_TOOLS = ["claude-agent-acp" "nono"]
 const NONO_TOOL = "github:nolabs-ai/nono"
 const VENDOR_FILES = ["10-starship.nu" "20-zoxide.nu" "30-atuin.nu" "40-carapace.nu" "90-mise.nu"]
 const NU_TOOL = "aqua:nushell/nushell"
+const SOURCE = path self | path dirname | path dirname
+
+use agent-guard-source.nu [source-hash stamp-path]
 
 def main [--skip-activation] {
     mut results = []
@@ -69,6 +72,7 @@ def main [--skip-activation] {
         $results = ($results | append (nono-warnings ($nu.home-dir | path join ".local" "bin" "nono")))
         $results = ($results | append (warn-unless ($nu.home-dir | path join ".local" "bin" "agent-run.nu" | path exists) "agent-run.nu launcher" "chezmoi apply"))
         $results = ($results | append (warn-unless ($nu.home-dir | path join ".local" "bin" "agent-creds.nu" | path exists) "agent-creds.nu (credential helper of the launcher)" "chezmoi apply"))
+        $results = ($results | append (guard-warnings))
         for name in $wanted {
             $results = ($results | append (warn-unless ($profiles | path join $"($name).json" | path exists) $"nono profile ($name)" "chezmoi apply"))
         }
@@ -180,6 +184,31 @@ def duplicate-key-warnings []: nothing -> list<record> {
         [{ok: true, label: "no tool declared in two mise configuration files", hint: ""}]
     } else {
         [{ok: true, warn: true, label: $"tool declared in more than one file of ~/.config/mise: ($dups | str join '; ')", hint: ""}]
+    }
+}
+
+# agent-guard (built by chezmoi from tools/agent-guard): agent-creds.nu runs the credential
+# helper through it. Without it the helper runs with no limit and is not stopped when the
+# agent ends. The installed version must be the one of the source.
+def guard-warnings []: nothing -> list<record> {
+    let fix = "chezmoi apply, or just agent-guard"
+    let bin = ($nu.home-dir | path join ".local" "bin" "agent-guard")
+    if not ($bin | path exists) {
+        return [(warn-unless false "~/.local/bin/agent-guard (process-group guard of the credential helper)" $fix)]
+    }
+    let wanted = (try { open --raw ($SOURCE | path join "tools" "agent-guard" "Cargo.toml") | from toml | get package.version } catch { null })
+    if $wanted == null { return [] }
+    let running = (do { ^$bin --version } | complete | get stdout | parse --regex 'agent-guard (\S+)' | get -o 0.capture0 | default "unknown")
+    if $running != $wanted {
+        return [{ok: true, warn: true, label: $"agent-guard ($running) does not match the source ($wanted): run ($fix)", hint: ""}]
+    }
+    # The version number does not move when the code does: compare what was built.
+    let stamp = (stamp-path)
+    let built = (try { open --raw $stamp | str trim } catch { "" })
+    if $built != (source-hash $SOURCE) {
+        [{ok: true, warn: true, label: "agent-guard is older than tools/agent-guard: run just agent-guard", hint: ""}]
+    } else {
+        [{ok: true, label: $"agent-guard ($running) matches the source", hint: ""}]
     }
 }
 

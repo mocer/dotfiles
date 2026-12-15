@@ -88,6 +88,7 @@ chezmoi runs these automatically after `apply`, only when their inputs change:
 | ------------------------- | ------------------------------------------------------- |
 | `00-mise-install`         | two-pass install (below); on Windows also sets user PATH |
 | `10-refresh-links`        | `scripts/refresh-links.nu`: stable links in `~/.local/bin` |
+| `15-agent-guard`          | `scripts/agent-guard.nu`: builds `tools/agent-guard` with Cargo and installs `~/.local/bin/agent-guard` (macOS, Linux; a failure only warns) |
 | `20-nushell-init`         | `scripts/nushell-init.nu`: Nushell vendor autoload files |
 | `50-mobile-rust-targets`  | `rustup target add` (profile `mobile` only)             |
 
@@ -109,6 +110,7 @@ Maintenance recipes (run from the source directory, through Nushell):
 | `just doctor`             | verify tools, links, and the pinned Nushell version     |
 | `just check-mcp`          | fail when the Nushell MCP server exposes more than the agent-safe module (macOS, Linux; run in a repository under the repositories root) |
 | `just refresh-links`      | refresh the stable `~/.local/bin` links                 |
+| `just agent-guard`        | build `tools/agent-guard` and install `~/.local/bin/agent-guard` (what script 15 does; macOS, Linux) |
 | `just nushell-init`       | regenerate the Nushell vendor autoload files            |
 | `just upgrade`            | upgrade mise, chezmoi, tools, Rust, and uv tools; on Windows also the winget applications, last; stops if `chezmoi status ~/.config/mise` is not empty |
 | `just upgrade-nu <ver>`   | move Nushell to `<ver>`; restores the old version if a check fails |
@@ -163,6 +165,7 @@ Same path on every OS:
 | `~/.config/mise/`            | tool versions: `config.toml` (bootstrap) and `conf.d/*.toml` (one file per function) |
 | `~/.config/nono/profiles/`   | nono sandbox profiles `dev-base`, `dev-tools`, `dev-local`, `dev-frontier` (macOS, Linux; `dev-frontier` profile `poste` only) |
 | `~/.local/bin/agent-run.nu`  | launcher that runs an agent inside a nono profile        |
+| `~/.local/bin/agent-guard`   | process-group guard the credential supervisor runs the helper through (built from `tools/agent-guard`; macOS, Linux) |
 | `~/.config/nono/aws-config`  | secret-free AWS config for the sandboxed Claude (macOS, Linux; profile `poste` only) |
 | `~/.cargo/config.toml`       | sccache wrapper (stable link), shared `target-dir`, optional `jobs`, `SCCACHE_*` env |
 | `~/.gitconfig`               | identity fallback, SSH commit signing, global ignore     |
@@ -328,7 +331,9 @@ Zed (or a terminal)
      ├─ agent-env: sccache, Cargo target and TMPDIR of the agent (created here)
      ├─ removes the nono directories of dead launches (nono-run/<pid>)
      ├─ dev-frontier only: agent-creds.nu start -> credentials file (read-only
-     │   for the agent), and a background supervisor that keeps it fresh
+     │   for the agent), and a background supervisor that keeps it fresh; it runs
+     │   the credential helper through ~/.local/bin/agent-guard (no nono grant:
+     │   the agent never runs it)
      └─ exec ~/.local/bin/nono run --profile <profile> --allow-cwd [--read-file <creds>] \
             -- /usr/bin/env TMPDIR=<agent TMPDIR> <command>
          nono: unsandboxed parent (the supervisor of the `open` shim)
@@ -510,7 +515,19 @@ launcher therefore passes a file instead of variables:
   `~/.local/state/agent-creds/<pid>/credentials.json` (file 600, directory 700).
   `nono --read-file` grants exactly that file read-only: the profile is unchanged,
   and `~/.local/state` is not granted to the agent, which cannot replace the file.
-- `agent-creds.nu supervise` runs in the background (own stdio: ACP stays clean).
+- `agent-creds.nu supervise` runs in the background (own stdio: ACP stays clean). The
+  launcher starts it with `agent-guard --background --stdout <log> --stderr <log> -- ...`:
+  the guard spawns the supervisor with no stdin, prints its pid and returns at once. The
+  supervisor stays in the launcher's process group on purpose, so that Zed's SIGKILL to the
+  agent's group takes it too; only the guard that runs the credential helper leaves the
+  group. **Rule: process control goes through Nushell and `agent-guard`, never through a
+  shell** (creating groups, signalling groups, waiting for children, detaching a process):
+  bash, dash and zsh differ without a tty, and `/bin/sh` is dash on Debian. A shell is
+  allowed only in tests, as a fake program (a helper, an agent), with POSIX syntax;
+  `just test-agent` checks it. The one shell left in production is a fallback in
+  `agent-run.nu`: without `~/.local/bin/agent-guard` the supervisor is still started
+  through `sh -c '... &'`, as before the guard, and `supervisor.log` says "agent-guard
+  missing" (`just doctor` warns; `chezmoi apply` or `just agent-guard` builds the guard).
   Five minutes before the `Expiration` it asks the helper again and replaces the
   file with a rename. If the helper returns the same credentials it polls every
   30 s; on errors it retries with a growing delay (the factor stops at 6). After a
@@ -518,10 +535,29 @@ launcher therefore passes a file instead of variables:
   been expired for a long time, and logs "credentials expired ... renewing now".
   It gives up (exit 1, directory removed) only when the credentials are past their
   expiry plus 2 minutes and six renewals made since the expiry have failed.
-  A helper call that has not answered after 10 minutes (it may wait for a sign-in
-  nobody completes) is killed and counts as a failed attempt ("did not answer
-  within 10min"); a call that took more than a minute and succeeded is noted in
-  the "renewed" line ("the helper took ..."). `--helper-timeout 0sec` removes the limit.
+  The helper runs through `agent-guard` (`tools/agent-guard`, built by chezmoi into
+  `~/.local/bin/agent-guard`): the helper gets its own process group, which the guard
+  stops when the agent ends, when the supervisor dies, or after 30 minutes. That
+  ceiling is high on purpose, so that a sign-in in progress is not cut; the main case
+  is the agent ending. A call stopped by the ceiling counts as a failed attempt
+  ("did not answer within 30min"); one that took more than a minute and succeeded
+  is noted in the "renewed" line ("the helper took ..."). `--helper-timeout 0sec`
+  removes the ceiling. "(machine asleep?)" is written only when the loop itself woke
+  up late (more than 3 s after its plan), not when a helper call was slow. Without
+  the binary the supervisor logs "agent-guard missing" once and calls the helper
+  directly, with no limit (`just doctor` warns). `just doctor` also warns when the
+  installed binary is older than `tools/agent-guard` (a failed build only warns and
+  chezmoi does not retry until the sources change): it compares the hash of the
+  sources with the one stored in `~/.local/state/agent-guard/source.sha256` after the
+  last successful build; `just agent-guard` fixes it.
+  The guard leaves the supervisor's process group at startup. Zed ends an agent with
+  SIGKILL to the agent's group, which holds the supervisor too: a guard left in it
+  would die with the supervisor and the helper, which is in a group of its own, would
+  wait for a sign-in forever. Alone in its group, the guard survives, sees its parent
+  gone and stops the helper's group. Limits: a SIGKILL sent to the guard itself
+  leaves the helper running (nothing can react to it); a descendant of the helper
+  that calls `setsid` (a browser opened for the sign-in) leaves the group and is not
+  stopped.
 - The supervisor stops when the agent ends (it watches the pid that `exec` keeps)
   and removes the directory. When Zed ends the agent it also kills the supervisor
   before it can clean up (seen with Zed): the directory stays, `status` shows the
@@ -538,7 +574,8 @@ Diagnose without secrets: `nu --no-config-file ~/.local/bin/agent-creds.nu statu
 (agent running or gone, expiry, last log lines). When a supervisor gives up (the
 helper keeps failing, for example when its sign-in expired) its log is kept in
 `~/.local/state/agent-creds/last-failure.log` (replaced by the next failure) and
-`status` shows its end. Back to the previous behaviour:
+`status` shows its end; during the session `status` shows the end of `supervisor.log`
+("expired ... renewing now", "renewed", "renewal failed"). Back to the previous behaviour:
 set `AGENT_RUN_CREDENTIALS=static` (in the `env` of the Zed agent entry, or in the
 terminal that starts the launcher); nothing else changes.
 
@@ -728,7 +765,8 @@ Zed rewrites its settings file when settings change from the UI: run
 ├── AppData/Roaming/            # Windows targets (include the shared templates)
 ├── Library/Application Support/# macOS Nushell target
 ├── dot_config/                 # ~/.config: mise, nono, nushell, alacritty, zed, helix, gh, mpv, git, atuin, starship
-├── dot_local/bin/              # ~/.local/bin: agent-run.nu (nono launcher)
+├── dot_local/bin/              # ~/.local/bin: agent-run.nu (nono launcher), agent-creds.nu
+├── tools/                      # sources built by a run_onchange script (agent-guard, a Rust crate; not deployed)
 ├── dot_cargo/                  # ~/.cargo/config.toml
 ├── dot_aws/, dot_claude/       # profile poste (dot_claude: settings, CLAUDE.md, skills/nushell-local)
 ├── claude-code-with-bedrock/   # encrypted company config (profile poste)
@@ -739,7 +777,7 @@ Zed rewrites its settings file when settings change from the UI: run
 └── docs/                       # install guides per OS (not deployed)
 ```
 
-`scripts/`, `justfile`, `docs/`, and `README.md` stay in the source directory
+`scripts/`, `tools/`, `justfile`, `docs/`, and `README.md` stay in the source directory
 and are never deployed.
 
 ## Secrets

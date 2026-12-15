@@ -59,6 +59,9 @@ docs/**
 # Operational scripts invoked from the chezmoi source directory
 scripts/**
 
+# Sources built by a run_onchange_ script (tools/agent-guard)
+tools/**
+
 # Temporary files
 **/*.tmp
 **/*.bak

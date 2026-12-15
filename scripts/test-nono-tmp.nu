@@ -195,24 +195,47 @@ def row [id: string, label: string, ctx: record, before: list<string>, kind: str
     }
 }
 
-# The command line of a case: nono directly, or the launcher.
-def command-line [ctx: record, profile: string, seconds: string]: nothing -> string {
+# The command line of a case, as words: nono directly, or the launcher.
+def command-line [ctx: record, profile: string, seconds: string]: nothing -> list<string> {
     if $ctx.via == "raw" {
-        $"'($ctx.nono)' run --profile ($profile) --allow-cwd -- sleep ($seconds)"
+        [$ctx.nono run --profile $profile --allow-cwd -- sleep $seconds]
     } else {
-        $"'($nu.current-exe)' --no-config-file '($nu.home-dir | path join ".local" "bin" "agent-run.nu")' ($profile) sleep ($seconds)"
+        [$nu.current-exe --no-config-file ($nu.home-dir | path join ".local" "bin" "agent-run.nu") $profile sleep $seconds]
     }
 }
 
-def env-prefix [ctx: record]: nothing -> string {
-    if $ctx.via == "raw" { $"TMPDIR='($ctx.tmp)' " } else { "" }
+# Direct children of a process (pgrep -P), as pids.
+def children [pid: int]: nothing -> list<int> {
+    let out = (do { ^pgrep -P ($pid | into string) } | complete)
+    if $out.exit_code != 0 { return [] }
+    $out.stdout | lines | where {|l| $l | is-not-empty } | each {|l| $l | into int }
 }
 
-# Start a case in the background, in its own process group (job control), and
-# return the pid of its leader, which is also the group id.
-def spawn [ctx: record, profile: string, seconds: string]: nothing -> int {
-    let cmd = $"cd '($ctx.scratch)'; set -m; (env-prefix $ctx)(command-line $ctx $profile $seconds) </dev/null >/dev/null 2>&1 & echo $!"
-    ^sh -c $cmd | str trim | into int
+# Start a case in the background and return the pid of nono (or of the launcher, which
+# becomes nono through exec), the leader of a process group of its own, whose id is that
+# pid. No shell does the process control: `agent-guard --background` detaches a Nushell
+# script, which runs `agent-guard -- <command>`; that guard starts the command as the
+# leader of a new group. The script is the live parent the guard insists on.
+def spawn [ctx: record, profile: string, seconds: string]: nothing -> any {
+    let guard = ($nu.home-dir | path join ".local" "bin" "agent-guard")
+    if not ($guard | path exists) { error make {msg: $"test-nono-tmp: ($guard) not found: run just agent-guard"} }
+    let launcher = ($ctx.scratch | path join "launch.nu")
+    "def --wrapped main [guard: string, ...args: string] { ^$guard -- ...$args }\n" | save --force $launcher
+    let words = (command-line $ctx $profile $seconds)
+    let tmp = (if $ctx.via == "raw" { {TMPDIR: $ctx.tmp} } else { {} })
+    let started = (with-env $tmp {
+        cd $ctx.scratch
+        do { ^$guard --background -- $nu.current-exe --no-config-file $launcher $guard ...$words } | complete
+    })
+    if $started.exit_code != 0 { error make {msg: $"agent-guard --background failed: ($started.stderr | str trim)"} }
+    let script = ($started.stdout | str trim | into int)
+    let end = ((date now) + 10sec)
+    while (date now) < $end {
+        let leader = (children $script | each {|g| children $g } | flatten | get -o 0)
+        if $leader != null { return ($leader | into int) }
+        sleep 50ms
+    }
+    error make {msg: "test-nono-tmp: the case did not start"}
 }
 
 # Wait for the shim and its socket, not just any entry: the capability file appears

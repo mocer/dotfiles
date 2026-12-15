@@ -45,3 +45,7 @@ test-nono-tmp *flags:
 # Regression tests of the agent launcher environment (sccache) and of agent-audit (reviewed baseline); temporary directories only (macOS, Linux).
 test-agent:
     nu scripts/test-agent.nu
+
+# Build tools/agent-guard and install ~/.local/bin/agent-guard (what the chezmoi script does; macOS, Linux).
+agent-guard:
+    nu scripts/agent-guard.nu --strict

@@ -1,0 +1,16 @@
+[package]
+name = "agent-guard"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "Process-group guard for the credential helper of agent-creds.nu"
+publish = false
+
+[dependencies]
+rustix = { version = "1", default-features = false, features = ["std", "process"] }
+signal-hook = { version = "0.3", default-features = false }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
