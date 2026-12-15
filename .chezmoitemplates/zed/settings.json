@@ -84,8 +84,9 @@
   // XDG_DATA_HOME point both at one empty directory (created by agent-run.nu), so
   // only mcp.nu and the agent-tools module load. `just check-mcp` verifies it.
   // mise derives its data directory from XDG_DATA_HOME too: without MISE_DATA_DIR
-  // every mise shim (the launcher's nono, and rg, just, ... inside the server)
-  // looks for its install in the empty directory and fails.
+  // every mise shim (rg, just, ... inside the server) looks for its install in the
+  // empty directory and fails. The launcher itself calls nono through its stable link
+  // (~/.local/bin/nono), not through a shim.
   // Started through the nono launcher (profile dev-tools): this is the instance Zed
   // starts for its own agent. Claude's copy of this server is started by the agent
   // inside dev-frontier, where the launcher execs it directly (see the header).

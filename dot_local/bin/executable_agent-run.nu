@@ -19,6 +19,10 @@ use std/util "path add"
 # AWS profile whose credential_process feeds profile dev-frontier.
 const AWS_PROFILE_FRONTIER = "claude-code"
 
+# Credential helper work (parsing ~/.aws/config, running it, renewal) is in this
+# sibling script, run as a subprocess: its output is read in memory.
+const CREDS_SCRIPT = (path self | path dirname | path join "agent-creds.nu")
+
 def --wrapped main [
     profile: string      # nono profile name
     ...command: string   # command and arguments of the agent
@@ -73,21 +77,28 @@ def --wrapped main [
         exec ($command | first) ...($command | skip 1)
     }
 
-    # GUI launchers (Zed) may start with a minimal PATH: nono is a mise shim.
+    # nono is called by its stable link, never through PATH or a mise shim: a GUI
+    # launcher (Zed) starts with a minimal PATH, and a shim would resolve a version
+    # at every start. The link follows the pin of the mise configuration (just
+    # refresh-links). Checked before anything else is started, credentials included.
+    let nono = ($nu.home-dir | path join ".local" "bin" "nono")
+    if not ($nono | path exists) or (do { ^test -x $nono } | complete | get exit_code) != 0 {
+        error make {msg: $"agent-run.nu: ($nono) is missing or not executable: run just refresh-links (after mise install if nono is not installed), nothing started"}
+    }
+
+    # The mise shims and ~/.local/bin are for the child: the sandboxed command and the
+    # Nushell MCP server run rg, just, ... through the shims, and a minimal PATH (Zed)
+    # does not have them.
     let dirs = ([
         ($nu.home-dir | path join ".local" "share" "mise" "shims")
         ($nu.home-dir | path join ".local" "bin")
     ] | where {|dir| $dir | path exists })
     if ($dirs | is-not-empty) { path add ...$dirs }
 
-    if (which nono | is-empty) {
-        error make {msg: "agent-run.nu: nono not found on PATH (mise install)"}
-    }
-
     # The agent's build state (own sccache, target dir, TMPDIR, server port, size
     # limit): see agent-env. The directories must exist before the sandbox starts.
     let env_vars = (agent-env $nu.home-dir $cwd)
-    mkdir $env_vars.SCCACHE_DIR $env_vars.CARGO_TARGET_DIR $env_vars.TMPDIR
+    mkdir $env_vars.SCCACHE_DIR $env_vars.CARGO_TARGET_DIR $env_vars.CARGO_HOME $env_vars.TMPDIR
     # Empty config and data home of `nu --mcp` (--config-home, XDG_DATA_HOME in the
     # Zed settings): without it the server loads the interactive autoload. It must
     # exist and stay empty, or Nushell writes an env.nu into it.
@@ -98,11 +109,76 @@ def --wrapped main [
 
     # Fail closed: when the credentials cannot be refreshed, nothing starts.
     # A profile may also be given as a file path: its name is the file stem.
+    #
+    # AGENT_RUN_CREDENTIALS selects how they reach the sandbox:
+    #   renew (default): a read-only credentials file kept fresh by a background
+    #          supervisor that stops with the agent (agent-creds.nu).
+    #   static: environment variables, valid until they expire (the previous
+    #          behaviour, kept as the rollback: AGENT_RUN_CREDENTIALS=static).
+    let mode = ($env.AGENT_RUN_CREDENTIALS? | default "renew")
+    if $mode not-in ["static" "renew"] {
+        error make {msg: $"agent-run.nu: AGENT_RUN_CREDENTIALS is '($mode)': use static or renew"}
+    }
+    # AGENT_RUN_NONO_TMP selects where nono puts its own temporary files (the
+    # `open` shim and its helper copy, the shim's socket, the capability file):
+    #   private (default): a directory per launch, ~/.cache/nono-run/<pid>, outside
+    #          the agent's TMPDIR; the agent keeps TMPDIR=~/.cache/agent-tmp. The pid
+    #          tells whether a leftover belongs to a live session (see nono-tmp-*).
+    #   shared: nono uses TMPDIR (~/.cache/agent-tmp) as before (the rollback).
+    let tmp_mode = ($env.AGENT_RUN_NONO_TMP? | default "private")
+    if $tmp_mode not-in ["private" "shared"] {
+        error make {msg: $"agent-run.nu: AGENT_RUN_NONO_TMP is '($tmp_mode)': use private or shared"}
+    }
+    mut grants = []
     if ($profile | path parse | get stem) == "dev-frontier" {
-        load-aws-credentials $AWS_PROFILE_FRONTIER
+        if $mode == "renew" {
+            $grants = ["--read-file" (start-credential-renewal $AWS_PROFILE_FRONTIER)]
+        } else {
+            load-aws-credentials $AWS_PROFILE_FRONTIER
+        }
     }
 
-    exec nono run --profile $profile --allow-cwd -- ...$command
+    # nono creates its temporary directories with the TMPDIR it runs with, and the
+    # sandbox always gets write access to that TMPDIR (policy group
+    # system_write_macos), so they stay agent-writable wherever they are; what
+    # changes is that they are no longer mixed with the agent's own files, and that
+    # a leftover carries the pid of its launch. The command gets the agent TMPDIR
+    # back through env (it execs: stdin and stdout reach the agent untouched).
+    mut run_command = $command
+    if $tmp_mode == "private" {
+        $env.TMPDIR = (prepare-nono-tmp $nu.home-dir $nu.pid)
+        $run_command = ["/usr/bin/env" $"TMPDIR=($env_vars.TMPDIR)" ...$command]
+    }
+
+    exec $nono run --profile $profile --allow-cwd ...$grants -- ...$run_command
+}
+
+# Per-launch temporary directory of nono: ~/.cache/nono-run/<pid>. The launcher
+# process becomes nono (exec keeps the pid), so a directory whose pid is gone is a
+# leftover of a session that ended without cleaning up (Zed kills the process group;
+# nono removes its directories only when it exits normally). Those are removed here,
+# before the new one is made. Only numeric directory names are considered, and a
+# symbolic link is never followed.
+def prepare-nono-tmp [home: string, pid: int]: nothing -> string {
+    let root = ($home | path join ".cache" "nono-run")
+    mkdir $root
+    ^chmod 700 $root
+    for d in (ls --full-paths $root | where type == dir | get name) {
+        let owner = (try { $d | path basename | into int } catch { null })
+        if $owner != null and $owner != $pid and not (pid-alive $owner) {
+            rm --recursive --force $d
+        }
+    }
+    let dir = ($root | path join ($pid | into string))
+    # The pid may have been used by an earlier launch that left its directory.
+    rm --recursive --force $dir
+    mkdir $dir
+    ^chmod 700 $dir
+    $dir
+}
+
+def pid-alive [pid: int]: nothing -> bool {
+    (do { ^kill -0 ($pid | into string) } | complete | get exit_code) == 0
 }
 
 # Build environment of every sandboxed agent, as a record (nothing is created or
@@ -124,6 +200,15 @@ def --wrapped main [
 # The sccache client and server talk through a Unix socket in the temp dir: a
 # private TMPDIR keeps that grant away from the sockets of other applications
 # (the shared one is under /var/folders). The profiles grant it, sockets included.
+#
+# CARGO_HOME is the agent's own (registry index, downloaded crates, git checkouts,
+# cargo-cache): nothing under your ~/.cargo is writable in the sandbox. Cargo still
+# reads ~/.cargo/config.toml (rustc-wrapper) because $HOME is an ancestor of the
+# repository, and rustup finds its toolchains through RUSTUP_HOME (~/.rustup,
+# read-only) whatever CARGO_HOME is. CARGO_HOME/bin is not on PATH, so `cargo install`
+# does not work in the sandbox. mise exports no CARGO_HOME today, so this value is
+# the only one; a CARGO_HOME in a mise [env] (also from a parent config such as
+# ~/Repos/mise.toml) would change that, and `just doctor` checks for it.
 def agent-env [home: string, project: string]: nothing -> record {
     let cache = ($home | path join ".cache")
     # One target directory per project, below the directory the profiles grant: the
@@ -136,6 +221,7 @@ def agent-env [home: string, project: string]: nothing -> record {
         TMPDIR: ($cache | path join "agent-tmp")
         SCCACHE_DIR: ($cache | path join "sccache-agent")
         CARGO_TARGET_DIR: ($cache | path join "cargo-target-agent" $slug)
+        CARGO_HOME: ($cache | path join "cargo-home-agent")
         SCCACHE_SERVER_PORT: "4227"
         SCCACHE_IDLE_TIMEOUT: "600"
         SCCACHE_CACHE_SIZE: "10G"
@@ -187,70 +273,56 @@ def path-inside [dir: string, project: string]: nothing -> bool {
     ($d | length) >= ($p | length) and ($d | first ($p | length)) == $p
 }
 
-# Run the credential_process of an AWS profile here, outside the sandbox, and put
-# the short-lived credentials in the environment of the process started next.
-# The helper's state (refresh token, config) stays unreadable inside the sandbox.
-# The helper's output is never printed: only the expiry goes to stderr.
-def --env load-aws-credentials [aws_profile: string]: nothing -> nothing {
-    let config = ($nu.home-dir | path join ".aws" "config")
-    if not ($config | path exists) {
-        error make {msg: $"agent-run.nu: ($config) not found"}
+# Run agent-creds.nu (outside the sandbox) and return its stdout; its stderr is
+# passed on to ours (the expiry line), and a failure stops the launcher.
+def creds-script [...args: string]: nothing -> string {
+    let r = (do { ^$nu.current-exe --no-config-file $CREDS_SCRIPT ...$args } | complete)
+    if $r.exit_code != 0 {
+        error make {msg: ($r.stderr | ansi strip | str trim | default "agent-creds.nu failed")}
     }
-    # Nushell has no INI parser: read the `key = value` lines of the profile section.
-    let lines = (open --raw $config | lines | str trim)
-    let start = ($lines | enumerate | where item == $"[profile ($aws_profile)]" | get -o 0.index)
-    if $start == null {
-        error make {msg: $"agent-run.nu: no [profile ($aws_profile)] in ($config)"}
-    }
-    let section = (
-        $lines
-        | skip ($start + 1)
-        | take while {|l| not ($l | str starts-with "[") }
-        | parse --regex '^(?<key>[^#;=\s]+)\s*=\s*(?<value>.*)$'
-        | reduce --fold {} {|row, acc| $acc | upsert $row.key $row.value }
-    )
-    if ($section.credential_process? | default "" | is-empty) {
-        error make {msg: $"agent-run.nu: no credential_process for AWS profile ($aws_profile) in ($config)"}
-    }
+    if ($r.stderr | is-not-empty) { print -e ($r.stderr | str trim --right) }
+    $r.stdout
+}
 
-    let region = ($section.region? | default "")
-    if ($region | is-empty) {
-        error make {msg: $"agent-run.nu: no region for AWS profile ($aws_profile) in ($config)"}
-    }
-
-    # Command words: a double-quoted word may contain spaces.
-    let words = (
-        $section.credential_process
-        | parse --regex '"(?<quoted>[^"]*)"|(?<plain>\S+)'
-        | each {|w| if ($w.quoted | is-not-empty) { $w.quoted } else { $w.plain } }
-    )
-    let result = (do { ^($words | first) ...($words | skip 1) } | complete)
-    if $result.exit_code != 0 {
-        let hint = ($result.stderr | ansi strip | lines | where {|l| $l | is-not-empty } | last 3 | str join " / ")
-        error make {msg: $"agent-run.nu: credential helper failed \(exit ($result.exit_code)\), nothing started. ($hint)"}
-    }
-
-    let creds = (try { $result.stdout | from json } catch { null })
-    let needed = ["AccessKeyId" "SecretAccessKey" "SessionToken" "Expiration"]
-    if $creds == null or ($needed | any {|k| ($creds | get -o $k | default "" | is-empty) }) {
-        error make {msg: "agent-run.nu: the credential helper returned no usable credentials, nothing started"}
-    }
-
-    $env.AWS_ACCESS_KEY_ID = $creds.AccessKeyId
-    $env.AWS_SECRET_ACCESS_KEY = $creds.SecretAccessKey
-    $env.AWS_SESSION_TOKEN = $creds.SessionToken
-    $env.AWS_REGION = $region
-    $env.AWS_CREDENTIAL_EXPIRATION = $creds.Expiration
-
-    # ~/.claude/settings.json sets AWS_PROFILE, which beats the static keys above,
-    # and the sandbox cannot read ~/.aws. A secret-free config of the same profile
-    # name (chezmoi: dot_config/nono/aws-config.tmpl) turns the keys into that
-    # profile, so settings.json and claude-acp stay untouched.
+# ~/.claude/settings.json sets AWS_PROFILE, which beats the static keys, and the
+# sandbox cannot read ~/.aws. A secret-free config of the same profile name
+# (chezmoi: dot_config/nono/aws-config.tmpl) feeds that profile from the
+# environment (static) or from AGENT_AWS_CREDENTIALS_FILE (renew), so
+# settings.json and claude-acp stay untouched.
+def --env use-sandbox-aws-config [region: string]: nothing -> nothing {
     let aws_config = ($nu.home-dir | path join ".config" "nono" "aws-config")
     if not ($aws_config | path exists) {
         error make {msg: $"agent-run.nu: ($aws_config) not found \(chezmoi apply\), nothing started"}
     }
+    $env.AWS_REGION = $region
     $env.AWS_CONFIG_FILE = $aws_config
     $env.AWS_SHARED_CREDENTIALS_FILE = "/dev/null"
+}
+
+# Static mode: run the credential_process of an AWS profile here, outside the
+# sandbox, and put the short-lived credentials in the environment of the process
+# started next. The helper's state (refresh token, config) stays unreadable inside
+# the sandbox. The helper's output is never printed: only the expiry goes to stderr.
+def --env load-aws-credentials [aws_profile: string]: nothing -> nothing {
+    let creds = (creds-script "fetch" $aws_profile | from json)
+    $env.AWS_ACCESS_KEY_ID = $creds.AccessKeyId
+    $env.AWS_SECRET_ACCESS_KEY = $creds.SecretAccessKey
+    $env.AWS_SESSION_TOKEN = $creds.SessionToken
+    $env.AWS_CREDENTIAL_EXPIRATION = $creds.Expiration
+    use-sandbox-aws-config $creds.Region
     print -e $"agent-run.nu: AWS credentials expire at ($creds.Expiration)"
+}
+
+# Renew mode: the first credentials come from `agent-creds.nu start` (nothing starts
+# when it fails), then a supervisor keeps the file fresh in the background until
+# this process (which becomes the agent through `exec`, same pid) is gone. The
+# supervisor has no stdin, stdout or stderr of ours: ACP and MCP speak over them.
+# Returns the credentials file, which the caller grants read-only to nono.
+def --env start-credential-renewal [aws_profile: string]: nothing -> string {
+    let pid = ($nu.pid | into string)
+    let session = (creds-script "start" $aws_profile $pid | from json)
+    ^sh -c 'exec "$0" --no-config-file "$1" supervise "$2" "$3" "$4" </dev/null >>"$2/supervisor.log" 2>&1 &' $nu.current-exe $CREDS_SCRIPT $session.dir $pid $aws_profile
+    $env.AGENT_AWS_CREDENTIALS_FILE = $session.file
+    use-sandbox-aws-config $session.region
+    $session.file
 }

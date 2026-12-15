@@ -5,8 +5,10 @@
 #                    (used by scripts that run outside an interactive session).
 
 const LINKED_TOOLS = ["nu" "deno" "sccache"]
-# Started by agent-run.nu (Zed entry "Claude (nono)"); not installed on Windows.
-const UNIX_LINKED_TOOLS = ["claude-agent-acp"]
+# Started by agent-run.nu (Zed entry "Claude (nono)"), which starts nono through its
+# link; not installed on Windows.
+const UNIX_LINKED_TOOLS = ["claude-agent-acp" "nono"]
+const NONO_TOOL = "github:nolabs-ai/nono"
 const VENDOR_FILES = ["10-starship.nu" "20-zoxide.nu" "30-atuin.nu" "40-carapace.nu" "90-mise.nu"]
 const NU_TOOL = "aqua:nushell/nushell"
 
@@ -53,6 +55,8 @@ def main [--skip-activation] {
     let pinned = (open ($nu.home-dir | path join ".config" "mise" "config.toml") | get tools | get $NU_TOOL)
     $results = ($results | append (check ($running == $pinned) $"nu ($running) matches the pin ($pinned)" "just upgrade-nu <version>"))
 
+    $results = ($results | append (duplicate-key-warnings))
+
     $results = ($results | append (check ($nu.home-dir | path join ".config" "git" "ignore" | path exists) "global Git ignore"))
 
     # Agent sandbox (nono): a warning, not a failure, until it is the default way to run agents.
@@ -62,18 +66,23 @@ def main [--skip-activation] {
         let poste = ($claude | path join "CLAUDE.md" | path exists)
         let profiles = ($nu.home-dir | path join ".config" "nono" "profiles")
         let wanted = (if $poste { ["dev-base" "dev-tools" "dev-local" "dev-frontier"] } else { ["dev-base" "dev-tools" "dev-local"] })
-        $results = ($results | append (warn-unless (which nono | is-not-empty) "nono on PATH" "mise install"))
+        $results = ($results | append (nono-warnings ($nu.home-dir | path join ".local" "bin" "nono")))
         $results = ($results | append (warn-unless ($nu.home-dir | path join ".local" "bin" "agent-run.nu" | path exists) "agent-run.nu launcher" "chezmoi apply"))
+        $results = ($results | append (warn-unless ($nu.home-dir | path join ".local" "bin" "agent-creds.nu" | path exists) "agent-creds.nu (credential helper of the launcher)" "chezmoi apply"))
         for name in $wanted {
             $results = ($results | append (warn-unless ($profiles | path join $"($name).json" | path exists) $"nono profile ($name)" "chezmoi apply"))
         }
+        # The agent has its own CARGO_HOME (agent-run.nu): no profile may still grant
+        # the shared Cargo caches, and nothing may set another CARGO_HOME for it.
+        $results = ($results | append (cargo-grant-warnings $profiles $wanted))
+        $results = ($results | append (cargo-home-warnings))
     }
 
     # The Nushell MCP server must expose only the agent-safe module (nu --mcp loads
     # the interactive autoload unless isolated). Only when the guarded mcp.nu, the
     # launcher and nono are all deployed; the check starts the real server.
     let mcp_nu = ($nu.default-config-dir | path join "mcp.nu")
-    if $nu.os-info.name != "windows" and ($mcp_nu | path exists) and (which nono | is-not-empty) and ($nu.home-dir | path join ".local" "bin" "agent-run.nu" | path exists) {
+    if $nu.os-info.name != "windows" and ($mcp_nu | path exists) and ($nu.home-dir | path join ".local" "bin" "nono" | path exists) and ($nu.home-dir | path join ".local" "bin" "agent-run.nu" | path exists) {
         let mcp_check = (do { ^nu scripts/check-mcp.nu } | complete)
         $results = ($results | append (check ($mcp_check.exit_code == 0) "Nushell MCP server exposes only agent-safe commands" "just check-mcp"))
     }
@@ -120,6 +129,81 @@ def check [ok: bool, label: string, hint: string = ""]: nothing -> record {
 # Like `check`, but a missing item is only a warning (it never fails the run).
 def warn-unless [ok: bool, label: string, hint: string]: nothing -> record {
     if $ok { {ok: true, label: $label, hint: ""} } else { {ok: true, warn: true, label: $"($label): missing, run ($hint)", hint: ""} }
+}
+
+# Rendered profiles that still grant ~/.cargo/registry or ~/.cargo/git (any mode): an
+# older apply. A profile that is not rendered yet is reported by the check above.
+def cargo-grant-warnings [profiles: string, wanted: list<string>]: nothing -> list<record> {
+    $wanted | each {|name|
+        let file = ($profiles | path join $"($name).json")
+        let grants = (if ($file | path exists) { try { open $file | get -o filesystem | default {} | to json --raw } catch { "" } } else { "" })
+        if $grants =~ '\.cargo/(registry|git)' {
+            {ok: true, warn: true, label: $"nono profile ($name) still grants ~/.cargo/registry or ~/.cargo/git: run chezmoi apply", hint: ""}
+        }
+    } | compact
+}
+
+# `mise env` where the dotfiles are (the working directory: just runs the script in the
+# source directory) must not set CARGO_HOME: the launcher's value for the agent would
+# be one of two. Only the name is looked at, never a value.
+def cargo-home-warnings []: nothing -> list<record> {
+    let names = (try { ^mise env --json | from json | columns } catch { [] })
+    if "CARGO_HOME" in $names {
+        [{ok: true, warn: true, label: "mise env sets CARGO_HOME here (value not shown): the agent's own CARGO_HOME, set by the launcher, may be overridden where mise is active; remove it from the mise [env], also in a parent mise.toml", hint: ""}]
+    } else { [] }
+}
+
+# The version mise requests for <tool>, wherever the configuration declares it; null when
+# it is not declared (for example nono on Windows).
+def mise-pin [tool: string]: nothing -> any {
+    let out = (^mise ls --json $tool | complete)
+    if $out.exit_code != 0 { return null }
+    try { $out.stdout | from json | get -o 0.requested_version } catch { null }
+}
+
+# A tool key declared in more than one mise configuration file: mise silently keeps one
+# of them, so a leftover file (for example an old conf.d/cargo.toml) hides a bump.
+# Warning with the key names only.
+def duplicate-key-warnings []: nothing -> list<record> {
+    let out = (^mise config ls --json | complete)
+    if $out.exit_code != 0 { return [] }
+    let home = ($nu.home-dir | path join ".config" "mise")
+    let dups = ($out.stdout | from json
+        | where {|c| ($c.path | path expand | str starts-with ($home | path expand)) }
+        | each {|c| $c.tools | wrap tool | insert file ($c.path | path basename) }
+        | flatten
+        | group-by tool
+        | transpose tool rows
+        | where {|r| ($r.rows | length) > 1 }
+        | each {|r| $"($r.tool) \(($r.rows.file | str join ', '))" })
+    if ($dups | is-empty) {
+        [{ok: true, label: "no tool declared in two mise configuration files", hint: ""}]
+    } else {
+        [{ok: true, warn: true, label: $"tool declared in more than one file of ~/.config/mise: ($dups | str join '; ')", hint: ""}]
+    }
+}
+
+# What the launcher needs from ~/.local/bin/nono, as warnings (nono is not yet the only
+# way to run agents): the link exists, its target is still installed (mise prunes an
+# old version after an upgrade), and its version is the pin of the mise configuration.
+# The link-versus-mise check of `check-link` says whether it follows what mise
+# resolves; this one says whether what runs is what the configuration pins.
+def nono-warnings [link: string]: nothing -> list<record> {
+    let fix = "just refresh-links"
+    if ($link | path type | default "") == "" {
+        return [(warn-unless false "~/.local/bin/nono" $fix)]
+    }
+    if not ($link | path exists) {
+        return [{ok: true, warn: true, label: $"~/.local/bin/nono points to a missing install \(pruned by mise?\): run mise install, then ($fix)", hint: ""}]
+    }
+    let pin = (mise-pin $NONO_TOOL)
+    if $pin == null { return [] }
+    let running = (do { ^$link --version } | complete | get stdout | parse --regex '(\d+\.\d+\.\d+)' | get -o 0.capture0 | default "unknown")
+    if $running == $pin {
+        [{ok: true, label: $"nono ($running) matches the pin ($pin)", hint: ""}]
+    } else {
+        [{ok: true, warn: true, label: $"nono ($running) does not match the pin ($pin): run mise install, then ($fix); or bump the pin", hint: ""}]
+    }
 }
 
 # The stable link must match what mise resolves.

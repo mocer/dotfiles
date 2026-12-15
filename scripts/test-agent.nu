@@ -15,6 +15,9 @@
 
 const ROOT = (path self | path dirname | path dirname)
 const LAUNCHER = ($ROOT | path join "dot_local" "bin" "executable_agent-run.nu")
+const CREDS = ($ROOT | path join "dot_local" "bin" "executable_agent-creds.nu")
+const CLEAN = ($ROOT | path join "scripts" "agent-clean.nu")
+const AWS_CONFIG_TMPL = ($ROOT | path join "dot_config" "nono" "aws-config.tmpl")
 const FUNCTIONS = ($ROOT | path join ".chezmoitemplates" "nushell" "autoload" "functions.nu")
 
 def main [
@@ -54,6 +57,7 @@ def run-all [work: string, only: string]: nothing -> table {
     for case in (cases | where {|c| $c.name =~ $only }) {
         let ctx = (fixture $work $bin $case.name)
         let outcome = (try { do $case.run $ctx; null } catch {|e| $e.msg })
+        reap $ctx
         $results = ($results | append {name: $case.name, ok: ($outcome == null), detail: ($outcome | default "")})
     }
     $results
@@ -158,6 +162,195 @@ def has-row [rows: list<string>, pattern: string]: nothing -> bool {
     $rows | any {|r| $r =~ $pattern }
 }
 
+# ── Credential renewal (synthetic credentials only) ──────────────────
+
+# Synthetic credentials in the format of the helper. The values are recognisable so
+# a test can look for them in output that must not contain them.
+def creds-json [n: int, life: duration]: nothing -> string {
+    let expiration = ((date now) + $life | date to-timezone UTC | format date "%Y-%m-%dT%H:%M:%SZ")
+    {Version: 1, AccessKeyId: $"AKIATEST($n)", SecretAccessKey: $"SECRETTEST($n)", SessionToken: $"TOKENTEST($n)", Expiration: $expiration} | to json --raw
+}
+
+# A credential helper stub and ~/.aws/config of the fixture. Each call answers the
+# next response ("FAIL" exits 1, anything else is printed as it is); the last one is
+# repeated. The number of calls is in helper/queue/n.
+def setup-helper [ctx: record, responses: list<string>]: nothing -> nothing {
+    let dir = ($ctx.home | path join "helper")
+    let queue = ($dir | path join "queue")
+    mkdir $queue ($ctx.home | path join ".aws")
+    for r in ($responses | enumerate) { $r.item | save --force ($queue | path join ($r.index + 1 | into string)) }
+    $responses | last | save --force ($queue | path join "last")
+    "#!/bin/sh\nq=\"$(dirname \"$0\")/queue\"\nn=$(cat \"$q/n\" 2>/dev/null || echo 0)\nn=$((n+1))\necho $n > \"$q/n\"\nf=\"$q/$n\"\n[ -f \"$f\" ] || f=\"$q/last\"\nif [ \"$(cat \"$f\")\" = FAIL ]; then echo 'synthetic helper failure: refresh token expired' >&2; exit 1; fi\ncat \"$f\"\n"
+    | save --force ($dir | path join "helper.sh")
+    ^chmod +x ($dir | path join "helper.sh")
+    $"[profile claude-code]\nregion = eu-central-1\ncredential_process = ($dir)/helper.sh\n" | save --force ($ctx.home | path join ".aws" "config")
+}
+
+def helper-calls [ctx: record]: nothing -> int {
+    let n = ($ctx.home | path join "helper" "queue" "n")
+    if ($n | path exists) { open --raw $n | str trim | into int } else { 0 }
+}
+
+def run-creds [ctx: record, ...args: string]: nothing -> record {
+    with-env {HOME: $ctx.home} { ^nu --no-config-file $CREDS ...$args | complete }
+}
+
+# Start a command in the background (no stdin, output to <home>/bg.log) and return
+# its pid. `reap` kills what a case left running.
+def spawn-bg [ctx: record, cmd: string]: nothing -> int {
+    let pid = (with-env {HOME: $ctx.home} {
+        ^sh -c $"($cmd) </dev/null >>'($ctx.home)/bg.log' 2>&1 & echo $!" | str trim | into int
+    })
+    $"($pid)\n" | save --append ($ctx.home | path join "pids")
+    $pid
+}
+
+def reap [ctx: record]: nothing -> nothing {
+    let pids = ($ctx.home | path join "pids")
+    if ($pids | path exists) {
+        for p in (open --raw $pids | lines | where {|l| $l | is-not-empty }) { do { ^kill -9 $p } | complete | ignore }
+    }
+}
+
+def alive [pid: int]: nothing -> bool {
+    (do { ^kill -0 ($pid | into string) } | complete | get exit_code) == 0
+}
+
+def wait-until [what: string, cond: closure, timeout: duration = 15sec]: nothing -> any {
+    let end = ((date now) + $timeout)
+    while (date now) < $end {
+        if (do $cond) { return }
+        sleep 100ms
+    }
+    error make {msg: $"timeout waiting for: ($what)"}
+}
+
+# The agent of a test: a process that lives until reaped.
+def fake-agent [ctx: record]: nothing -> int { spawn-bg $ctx "exec sleep 300" }
+
+def session-dir [ctx: record, pid: int]: nothing -> string {
+    $ctx.home | path join ".local" "state" "agent-creds" ($pid | into string)
+}
+
+def cred-file [ctx: record, pid: int]: nothing -> string { (session-dir $ctx $pid) | path join "credentials.json" }
+
+# Key id in the credentials file of a session, or "" while it is unreadable.
+def current-key [ctx: record, pid: int]: nothing -> string {
+    try { open (cred-file $ctx $pid) | get AccessKeyId } catch { "" }
+}
+
+def mode-of [path: string]: nothing -> string {
+    let r = (do { ^stat -f %Lp $path } | complete)
+    if $r.exit_code == 0 { $r.stdout | str trim } else { ^stat -c %a $path | str trim }
+}
+
+# The launcher and its sibling script under the names they have once installed, a
+# `nono` stub at ~/.local/bin/nono, where the launcher finds it (never through PATH)
+# (logs its arguments, then runs the command after `--`: no sandbox)
+# and an agent that echoes one line of stdin and reports which credentials it got.
+# The rendered AWS config uses the real credential_process line of the template.
+def launcher-fixture [ctx: record]: nothing -> record {
+    let lbin = ($ctx.home | path join "lbin")
+    let stubs = ($ctx.home | path join "stubs")
+    let repo = ($ctx.home | path join "Repos" "h" "o" "p")
+    let nono_bin = ($ctx.home | path join ".local" "bin" "nono")
+    mkdir $lbin $stubs $repo ($ctx.home | path join ".config" "nono") ($nono_bin | path dirname)
+    cp $LAUNCHER ($lbin | path join "agent-run.nu")
+    cp $CREDS ($lbin | path join "agent-creds.nu")
+    "#!/bin/sh\necho \"$@\" > \"$FAKE_NONO_LOG\"\nprintf \"%s %s\" \"$$\" \"$TMPDIR\" > \"$FAKE_NONO_LOG.proc\"\nif [ -d \"$CARGO_HOME\" ]; then s=exists; else s=missing; fi\nprintf \"%s %s\" \"$CARGO_HOME\" \"$s\" > \"$FAKE_NONO_LOG.cargo\"\nwhile [ \"$1\" != \"--\" ]; do shift; done\nshift\nexec \"$@\"\n" | save --force $nono_bin
+    "#!/bin/sh\nread l\necho \"got:$l\"\nn=0\nif [ -n \"$AGENT_AWS_CREDENTIALS_FILE\" ]; then\n  cp=\"$(sed -n 's/^credential_process = //p' \"$AWS_CONFIG_FILE\")\"\n  n=$(sh -c \"$cp\" | grep -c AKIATEST)\nfi\necho \"creds-file:$n\"\necho \"static-key:$AWS_ACCESS_KEY_ID\"\n" | save --force ($stubs | path join "agent.sh")
+    "#!/bin/sh\necho \"tmpdir:$TMPDIR\"\n" | save --force ($stubs | path join "tmp.sh")
+    ^chmod +x $nono_bin ($stubs | path join "agent.sh") ($stubs | path join "tmp.sh")
+    let line = (open --raw $AWS_CONFIG_TMPL | lines | where {|l| $l starts-with "credential_process = " } | first)
+    $"[profile claude-code]\nregion = eu-central-1\n($line)\n" | save --force ($ctx.home | path join ".config" "nono" "aws-config")
+    {lbin: $lbin, stubs: $stubs, repo: $repo, nono_bin: $nono_bin, nono_log: ($ctx.home | path join "nono.log"), proc_log: ($ctx.home | path join "nono.log.proc"), cargo_log: ($ctx.home | path join "nono.log.cargo")}
+}
+
+def run-launcher [ctx: record, l: record, profile: string, --env-extra: record = {}, --stdin: string = "", --agent: string = "agent.sh"]: nothing -> record {
+    let vars = ({
+        HOME: $ctx.home
+        GHR_ROOT: ($ctx.home | path join "Repos")
+        # No sccache on the path: the launcher then never looks at the port of a real server.
+        PATH: $"($l.stubs):/usr/bin:/bin"
+        FAKE_NONO_LOG: $l.nono_log
+        AWS_ACCESS_KEY_ID: ""
+        AGENT_AWS_CREDENTIALS_FILE: ""
+    } | merge ($env_extra | reject --optional AGENT_RUN_CREDENTIALS))
+    # The caller's own mode must not leak into a test: it is removed, and set only
+    # when the test asks for one (no mode = the launcher's default).
+    let mode = ($env_extra | get --optional AGENT_RUN_CREDENTIALS)
+    let assign = (if $mode == null { [] } else { [$"AGENT_RUN_CREDENTIALS=($mode)"] })
+    with-env $vars {
+        cd $l.repo
+        $stdin | ^env -u NONO_CAP_FILE -u AGENT_RUN_CREDENTIALS ...$assign $nu.current-exe --no-config-file ($l.lbin | path join "agent-run.nu") $profile ($l.stubs | path join $agent) | complete
+    }
+}
+
+# A pid that belonged to a process that has ended.
+def dead-pid [ctx: record]: nothing -> int {
+    let pid = (spawn-bg $ctx "exec true")
+    wait-until "the short process to end" {|| not (alive $pid) } 5sec
+    $pid
+}
+
+# agent-clean in the fixture: HOME, and a `ps` stub that lists the given nono
+# processes (none by default) or fails.
+def run-clean [ctx: record, --ps: string = "", --apply, --caches]: nothing -> record {
+    let bin = ($ctx.home | path join "psbin")
+    mkdir $bin
+    $"#!/bin/sh\n($ps)\n" | save --force ($bin | path join "ps")
+    ^chmod +x ($bin | path join "ps")
+    let flag = ([(if $apply { "--apply" }) (if $caches { "--caches" })] | compact | str join " ")
+    with-env {HOME: $ctx.home, PATH: $"($bin):/usr/bin:/bin"} {
+        ^$nu.current-exe --no-config-file -c $"source \"($CLEAN)\"; main ($flag) | to json" | complete
+    }
+}
+
+# What the old layout, and a crashed session, leave in the fixture home.
+def stale-tmp-fixture [ctx: record]: nothing -> record {
+    let tmp = ($ctx.home | path join ".cache" "agent-tmp")
+    let run = ($ctx.home | path join ".cache" "nono-run")
+    let decoy = ($ctx.home | path join "decoy")
+    mkdir ($tmp | path join "nono-shim-AbC123") ($tmp | path join "nono-url-sock-Xy9z") ($tmp | path join "nu-mcp") ($run | path join "123456") ($run | path join "notes") $decoy
+    "x" | save --force ($tmp | path join "nono-shim-AbC123" "open")
+    "x" | save --force ($tmp | path join ".nono-0123456789abcdef.json")
+    "x" | save --force ($tmp | path join ".nono-0123456789abcdef.json.agent-test")
+    "keep" | save --force ($decoy | path join "precious")
+    ^ln -s $decoy ($tmp | path join "nono-shim-Link99")
+    {tmp: $tmp, run: $run, decoy: $decoy}
+}
+
+# The agent caches, and what is yours and must never be touched, in the fixture home;
+# a sccache stub at ~/.local/bin/sccache logs the port and the arguments of each call.
+def caches-fixture [ctx: record]: nothing -> record {
+    let cache = ($ctx.home | path join ".cache")
+    let agent = {
+        sccache_agent: ($cache | path join "sccache-agent")
+        target: ($cache | path join "cargo-target-agent" "proj-12345678")
+        cargo_home: ($cache | path join "cargo-home-agent")
+    }
+    let yours = {
+        sccache: ($cache | path join "sccache")
+        registry: ($ctx.home | path join ".cargo" "registry")
+        cargo_target: ($ctx.home | path join ".cargo" "target")
+        rustup: ($ctx.home | path join ".rustup")
+    }
+    for d in (($agent | values) | append ($yours | values)) {
+        mkdir $d
+        "x" | save --force ($d | path join "file")
+    }
+    mkdir ($ctx.home | path join ".local" "bin")
+    let stub = ($ctx.home | path join ".local" "bin" "sccache")
+    "#!/bin/sh\necho \"$SCCACHE_SERVER_PORT $*\" >> \"$HOME/sccache.calls\"\n" | save --force $stub
+    ^chmod +x $stub
+    {agent: $agent, yours: $yours, calls: ($ctx.home | path join "sccache.calls")}
+}
+
+def start-supervisor [ctx: record, pid: int, ...flags: string]: nothing -> int {
+    let dir = (session-dir $ctx $pid)
+    spawn-bg $ctx $"exec '($nu.current-exe)' --no-config-file '($CREDS)' supervise '($dir)' ($pid) claude-code ($flags | str join ' ')"
+}
+
 # ── Cases ────────────────────────────────────────────────────────────
 
 def cases []: nothing -> list<record> {
@@ -179,7 +372,7 @@ def cases []: nothing -> list<record> {
         {name: "sccache: main loads exactly that record before nono starts", run: {|ctx|
             let text = (open --raw $LAUNCHER)
             expect ($text =~ 'load-env \$env_vars') "main does not load the record"
-            expect ($text =~ '(?s)load-env \$env_vars.*exec nono run') "the environment is not set before nono starts"
+            expect ($text =~ '(?s)load-env \$env_vars.*exec \$nono run') "the environment is not set before nono starts"
             expect (($text | split row 'SCCACHE_CACHE_SIZE' | length) == 3) "SCCACHE_CACHE_SIZE must be set in agent-env only (once, plus its comment)"
         }}
         {name: "sccache: a server is of the project when its directory is the project or below it", run: {|ctx|
@@ -192,7 +385,7 @@ def cases []: nothing -> list<record> {
         }}
         {name: "sccache: the launcher stops a foreign server before nono starts", run: {|ctx|
             let text = (open --raw $LAUNCHER)
-            expect ($text =~ '(?s)stop-foreign-sccache \$cwd.*exec nono run') "not called before nono starts"
+            expect ($text =~ '(?s)stop-foreign-sccache \$cwd.*exec \$nono run') "not called before nono starts"
         }}
         {name: "sccache: interactive cache is separate and unchanged (50G default, 4226 never mentioned by the agent)", run: {|ctx|
             let cargo = (open --raw ($ROOT | path join "dot_cargo" "config.toml.tmpl"))
@@ -204,6 +397,388 @@ def cases []: nothing -> list<record> {
             expect ($agent.SCCACHE_DIR != "/h/.cache/sccache" and $agent.CARGO_TARGET_DIR != "/h/.cargo/target") "agent shares a directory"
             expect ($agent.SCCACHE_SERVER_PORT != "4226") "agent shares the interactive port"
             expect (($agent | columns | where {|c| $c =~ '^SCCACHE' } | sort) == ["SCCACHE_CACHE_SIZE" "SCCACHE_DIR" "SCCACHE_IDLE_TIMEOUT" "SCCACHE_SERVER_PORT"]) "unexpected SCCACHE variables"
+        }}
+
+        # credential renewal: synthetic credentials, fake agent, no sandbox, no AWS ---
+        {name: "creds C1: first credentials are published (file 600, directory 700) and nothing is printed", run: {|ctx|
+            setup-helper $ctx [(creds-json 1 1hr)]
+            let agent = (fake-agent $ctx)
+            let r = (run-creds $ctx start claude-code ($agent | into string))
+            expect ($r.exit_code == 0) $"start failed: ($r.stderr)"
+            let secrets = '(AKIATEST|SECRETTEST|TOKENTEST)'
+            expect (not (($r.stdout + $r.stderr) =~ $secrets)) "start printed a credential"
+            let file = (cred-file $ctx $agent)
+            expect (($r.stdout | from json | get file) == $file) "the file path is not reported"
+            expect ((mode-of $file) == "600") $"file mode is (mode-of $file)"
+            expect ((mode-of (session-dir $ctx $agent)) == "700") "directory mode is not 700"
+            let doc = (open --raw $file | from json)
+            expect ($doc.Version == 1 and $doc.AccessKeyId == "AKIATEST1") "the file does not hold the credentials"
+            expect (($doc | columns | sort) == ["AccessKeyId" "Expiration" "SecretAccessKey" "SessionToken" "Version"]) "unexpected fields in the file"
+        }}
+        {name: "creds C2/C7: the helper fails (refresh token unavailable): controlled failure, nothing created", run: {|ctx|
+            setup-helper $ctx ["FAIL"]
+            let agent = (fake-agent $ctx)
+            let r = (run-creds $ctx start claude-code ($agent | into string))
+            expect ($r.exit_code == 1) $"exit code is ($r.exit_code)"
+            expect ($r.stderr =~ 'credential helper failed') "no explanation"
+            expect ($r.stderr =~ 'refresh token expired') "the helper's own message is not shown"
+            expect (not ($ctx.home | path join ".local" "state" "agent-creds" | path exists)) "a session was created"
+        }}
+        {name: "creds C3: unusable helper output (not JSON, missing field, bad or past Expiration): nothing starts", run: {|ctx|
+            let agent = (fake-agent $ctx)
+            let bad = [
+                "this is not json"
+                ((creds-json 1 1hr | from json | reject SessionToken) | to json --raw)
+                ((creds-json 1 1hr | from json | upsert Expiration "tomorrow-ish") | to json --raw)
+                (creds-json 1 (-1min))
+            ]
+            for text in $bad {
+                setup-helper $ctx [$text]
+                let r = (run-creds $ctx start claude-code ($agent | into string))
+                expect ($r.exit_code == 1) $"exit ($r.exit_code) for: ($text | str substring 0..20)"
+                expect (not (($r.stdout + $r.stderr) =~ 'SECRETTEST|TOKENTEST')) "a credential was printed"
+                expect (not (session-dir $ctx $agent | path exists)) "a session was created"
+            }
+        }}
+        {name: "creds C4: renewal is scheduled from the Expiration, before it", run: {|ctx|
+            # Expires in 8 s, lead 5 s: due after about 3 s, and well before 8 s.
+            setup-helper $ctx [(creds-json 1 8sec) (creds-json 2 1hr)]
+            let agent = (fake-agent $ctx)
+            expect ((run-creds $ctx start claude-code ($agent | into string)).exit_code == 0) "start failed"
+            let t0 = (date now)
+            start-supervisor $ctx $agent "--lead" "5sec" "--step" "100ms" | ignore
+            wait-until "the second credentials" {|| (current-key $ctx $agent) == "AKIATEST2" } 7sec
+            let took = ((date now) - $t0)
+            expect ($took > 1.5sec) $"renewed after ($took): not scheduled by the Expiration"
+            expect ($took < 7sec) $"renewed after ($took): not before the expiry"
+            expect ((helper-calls $ctx) == 2) $"helper called ((helper-calls $ctx)) times"
+        }}
+        {name: "creds C5: the file is replaced atomically (always complete JSON while it is renewed)", run: {|ctx|
+            # Lead longer than any validity: always due, one renewal every ~step.
+            let responses = (1..120 | each {|n| creds-json $n (59min + ($n * 1sec)) })
+            setup-helper $ctx $responses
+            let agent = (fake-agent $ctx)
+            expect ((run-creds $ctx start claude-code ($agent | into string)).exit_code == 0) "start failed"
+            start-supervisor $ctx $agent "--lead" "2hr" "--step" "50ms" | ignore
+            wait-until "the first renewal" {|| (current-key $ctx $agent) != "AKIATEST1" } 10sec
+            let file = (cred-file $ctx $agent)
+            let reads = (1..300 | each {|_|
+                sleep 10ms
+                try {
+                    let d = (open --raw $file | from json)
+                    if $d.SessionToken == null or $d.Expiration == null { "" } else { $d.AccessKeyId }
+                } catch { "" }
+            })
+            let broken = ($reads | where {|k| $k == "" } | length)
+            expect ($broken == 0) $"($broken) reads saw a missing or partial file"
+            expect (($reads | uniq | length) > 2) "the file was not replaced during the reads"
+        }}
+        {name: "creds C6: temporary helper failures are retried and the file is never corrupted", run: {|ctx|
+            setup-helper $ctx [(creds-json 1 6sec) "FAIL" "FAIL" (creds-json 4 1hr)]
+            let agent = (fake-agent $ctx)
+            expect ((run-creds $ctx start claude-code ($agent | into string)).exit_code == 0) "start failed"
+            let before = (open --raw (cred-file $ctx $agent))
+            start-supervisor $ctx $agent "--lead" "5sec" "--step" "50ms" "--backoff" "300ms" | ignore
+            mut seen_bad = false
+            let end = ((date now) + 12sec)
+            while (current-key $ctx $agent) != "AKIATEST4" and (date now) < $end {
+                if (try { open --raw (cred-file $ctx $agent) | from json | get AccessKeyId; false } catch { true }) { $seen_bad = true }
+                sleep 50ms
+            }
+            expect (not $seen_bad) "the file was unreadable during the failures"
+            expect ((current-key $ctx $agent) == "AKIATEST4") "the supervisor did not recover"
+            expect ((helper-calls $ctx) == 4) $"helper called ((helper-calls $ctx)) times: failures not retried once each"
+            expect ($before =~ 'AKIATEST1') "fixture"
+        }}
+        {name: "creds C6: retries are bounded: the supervisor gives up and leaves no credentials", run: {|ctx|
+            setup-helper $ctx [(creds-json 1 6sec) "FAIL"]
+            let agent = (fake-agent $ctx)
+            expect ((run-creds $ctx start claude-code ($agent | into string)).exit_code == 0) "start failed"
+            let sup = (start-supervisor $ctx $agent "--lead" "5sec" "--step" "50ms" "--backoff" "100ms" "--attempts" "3")
+            wait-until "the supervisor to stop" {|| not (alive $sup) } 15sec
+            expect ((helper-calls $ctx) == 4) $"helper called ((helper-calls $ctx)) times, expected 1 start + 3 attempts"
+            expect (not (session-dir $ctx $agent | path exists)) "credentials were left behind"
+            # The reason survives the directory, without a credential, and status shows it.
+            let kept = ($ctx.home | path join ".local" "state" "agent-creds" "last-failure.log")
+            expect ($kept | path exists) "the log of the failure was not kept"
+            expect ((open --raw $kept) =~ "gave up after 3") "the reason is not in the kept log"
+            let s = (run-creds $ctx status)
+            expect ($s.stderr =~ "last failure" and $s.stderr =~ "refresh token expired") $"status does not show it: ($s.stderr)"
+            expect (not (((open --raw $kept) + $s.stderr) =~ "AKIATEST|SECRETTEST|TOKENTEST")) "a credential in the failure log"
+        }}
+        {name: "creds C8: the supervisor stops, and removes the credentials, when the agent ends", run: {|ctx|
+            setup-helper $ctx [(creds-json 1 1hr)]
+            let agent = (fake-agent $ctx)
+            expect ((run-creds $ctx start claude-code ($agent | into string)).exit_code == 0) "start failed"
+            let sup = (start-supervisor $ctx $agent "--step" "100ms")
+            sleep 500ms
+            expect (alive $sup) "the supervisor is not running"
+            ^kill $agent
+            wait-until "the supervisor to stop" {|| not (alive $sup) } 10sec
+            expect (not (session-dir $ctx $agent | path exists)) "credentials were left behind"
+            expect ((helper-calls $ctx) == 1) "the helper ran again for nothing"
+        }}
+        {name: "creds C9: after a kill -9 of agent and supervisor the next start removes the credentials; they expire on their own", run: {|ctx|
+            setup-helper $ctx [(creds-json 1 1hr)]
+            let agent = (fake-agent $ctx)
+            expect ((run-creds $ctx start claude-code ($agent | into string)).exit_code == 0) "start failed"
+            let sup = (start-supervisor $ctx $agent "--step" "100ms")
+            sleep 300ms
+            ^kill -9 $sup $agent
+            sleep 300ms
+            expect ((cred-file $ctx $agent | path exists)) "fixture: nothing left to clean (expected after kill -9)"
+            # What stays is bounded by the Expiration the helper gave.
+            expect ((open (cred-file $ctx $agent) | get Expiration | into datetime) < ((date now) + 61min)) "the leftover outlives the helper's expiry"
+            let next = (fake-agent $ctx)
+            expect ((run-creds $ctx start claude-code ($next | into string)).exit_code == 0) "second start failed"
+            expect (not (session-dir $ctx $agent | path exists)) "the stale session was not removed"
+            expect ((cred-file $ctx $next | path exists)) "the new session is missing"
+        }}
+        {name: "creds status: lists the session, its expiry and the log, without a credential", run: {|ctx|
+            setup-helper $ctx [(creds-json 1 1hr)]
+            let agent = (fake-agent $ctx)
+            expect ((run-creds $ctx start claude-code ($agent | into string)).exit_code == 0) "start failed"
+            start-supervisor $ctx $agent "--step" "100ms" | ignore
+            sleep 500ms
+            let r = (run-creds $ctx status)
+            expect ($r.exit_code == 0) $"status failed: ($r.stderr)"
+            expect ($r.stderr =~ $"session ($agent): agent running, expires \\d\\d:\\d\\d:\\d\\d .in 59min") $"unexpected status: ($r.stderr)"
+            expect ($r.stderr =~ 'supervisor started') "the log is not shown"
+            expect (not (($r.stdout + $r.stderr) =~ 'AKIATEST|SECRETTEST|TOKENTEST')) "status printed a credential"
+            let none = (run-creds ($ctx | upsert home ($ctx.home | path join "empty")) status)
+            expect ($none.exit_code == 0) "status fails without a session"
+        }}
+        {name: "creds C12 (simulated): launcher in renew mode: protocol streams untouched, file granted read-only, supervisor ends with the agent", run: {|ctx|
+            setup-helper $ctx [(creds-json 1 1hr)]
+            let l = (launcher-fixture $ctx)
+            let r = (run-launcher $ctx $l "dev-frontier" --env-extra {AGENT_RUN_CREDENTIALS: "renew"} --stdin "hello\n")
+            expect ($r.exit_code == 0) $"launcher failed: ($r.stderr)"
+            # stdin reached the agent and stdout is only what the agent wrote.
+            expect ($r.stdout == "got:hello\ncreds-file:1\nstatic-key:\n") $"stdout is not clean: ($r.stdout | to json --raw)"
+            expect (not (($r.stdout + $r.stderr) =~ 'SECRETTEST|TOKENTEST')) "a credential was printed"
+            let args = (open --raw $l.nono_log | str trim)
+            expect ($args =~ '^run --profile dev-frontier --allow-cwd --read-file \S+/agent-creds/\d+/credentials\.json -- ') $"nono arguments: ($args)"
+            wait-until "the supervisor to stop with the agent" {|| not ($ctx.home | path join ".local" "state" "agent-creds" | path exists) or ((ls ($ctx.home | path join ".local" "state" "agent-creds") | length) == 0) } 20sec
+        }}
+        {name: "launcher: a missing or non-executable ~/.local/bin/nono stops it before anything starts", run: {|ctx|
+            setup-helper $ctx [(creds-json 1 1hr)]
+            let l = (launcher-fixture $ctx)
+            # A nono on PATH must not stand in for the link.
+            "#!/bin/sh\ntouch \"$FAKE_NONO_LOG.path\"\n" | save --force ($l.stubs | path join "nono")
+            ^chmod +x ($l.stubs | path join "nono")
+            rm $l.nono_bin
+            for state in ["missing" "not executable"] {
+                if $state == "not executable" {
+                    "#!/bin/sh\nexit 0\n" | save --force $l.nono_bin
+                    ^chmod -x $l.nono_bin
+                }
+                let r = (run-launcher $ctx $l "dev-frontier")
+                expect ($r.exit_code != 0) $"($state): the launcher started"
+                expect ($r.stderr =~ "just refresh-links") $"($state): the message does not name refresh-links: ($r.stderr)"
+                expect (not ($l.nono_log | path exists) and not ($"($l.nono_log).path" | path exists)) $"($state): a nono was started"
+                expect ((helper-calls $ctx) == 0) $"($state): the credential helper ran"
+                expect (not ($ctx.home | path join ".local" "state" "agent-creds" | path exists)) $"($state): a credentials session was created"
+            }
+        }}
+        {name: "creds launcher: without AGENT_RUN_CREDENTIALS the mode is renew", run: {|ctx|
+            setup-helper $ctx [(creds-json 1 1hr)]
+            let l = (launcher-fixture $ctx)
+            let r = (run-launcher $ctx $l "dev-frontier" --stdin "hello\n")
+            expect ($r.exit_code == 0) $"launcher failed: ($r.stderr)"
+            expect ($r.stdout == "got:hello\ncreds-file:1\nstatic-key:\n") $"stdout: ($r.stdout | to json --raw)"
+            expect ((open --raw $l.nono_log) =~ "--read-file") "the default grants no credentials file"
+        }}
+        {name: "creds launcher: static mode (the rollback) is unchanged, no supervisor, no extra grant", run: {|ctx|
+            setup-helper $ctx [(creds-json 1 1hr)]
+            let l = (launcher-fixture $ctx)
+            let r = (run-launcher $ctx $l "dev-frontier" --env-extra {AGENT_RUN_CREDENTIALS: "static"} --stdin "hello\n")
+            expect ($r.exit_code == 0) $"launcher failed: ($r.stderr)"
+            expect ($r.stdout == "got:hello\ncreds-file:0\nstatic-key:AKIATEST1\n") $"stdout: ($r.stdout | to json --raw)"
+            expect (not ((open --raw $l.nono_log) =~ 'read-file')) "static mode grants a file"
+            expect (not ($ctx.home | path join ".local" "state" "agent-creds" | path exists)) "static mode created a session"
+        }}
+        {name: "creds launcher: a helper failure or an unknown mode stops it before nono", run: {|ctx|
+            setup-helper $ctx ["FAIL"]
+            let l = (launcher-fixture $ctx)
+            for mode in ["static" "renew"] {
+                let r = (run-launcher $ctx $l "dev-frontier" --env-extra {AGENT_RUN_CREDENTIALS: $mode})
+                expect ($r.exit_code != 0) $"($mode): the launcher started"
+                expect ($r.stderr =~ 'refresh token expired') $"($mode): no explanation: ($r.stderr)"
+                expect (not ($l.nono_log | path exists)) $"($mode): nono was started"
+            }
+            let r = (run-launcher $ctx $l "dev-frontier" --env-extra {AGENT_RUN_CREDENTIALS: "bogus"})
+            expect ($r.exit_code != 0 and ($r.stderr =~ 'static or renew')) "an unknown mode is accepted"
+            expect (not ($l.nono_log | path exists)) "nono was started with an unknown mode"
+        }}
+        {name: "creds launcher: other profiles do not touch credentials; the nested NONO_CAP_FILE path runs the command directly", run: {|ctx|
+            setup-helper $ctx ["FAIL"]
+            let l = (launcher-fixture $ctx)
+            let r = (run-launcher $ctx $l "dev-tools" --env-extra {AGENT_RUN_CREDENTIALS: "renew"} --stdin "hello\n")
+            expect ($r.exit_code == 0) $"dev-tools failed: ($r.stderr)"
+            expect ((helper-calls $ctx) == 0) "the helper ran for another profile"
+            let text = (open --raw ($ROOT | path join "dot_local" "bin" "executable_agent-run.nu"))
+            expect ($text =~ '(?s)NONO_CAP_FILE.*exec \(\$command \| first\).*start-credential-renewal') "the nested branch must run before any credential work"
+        }}
+        # nono temporary directories: per-launch directory, sweep, agent-clean ---------
+        {name: "nono-tmp: nono runs with ~/.cache/nono-run/<its pid>, the agent keeps the agent TMPDIR, stdio untouched", run: {|ctx|
+            setup-helper $ctx [(creds-json 1 1hr)]
+            let l = (launcher-fixture $ctx)
+            let r = (run-launcher $ctx $l "dev-tools" --agent "tmp.sh")
+            expect ($r.exit_code == 0) $"launcher failed: ($r.stderr)"
+            let proc = (open --raw $l.proc_log | split row " ")
+            let run_root = ($ctx.home | path join ".cache" "nono-run")
+            expect ($proc.1 == ($run_root | path join $proc.0)) $"nono TMPDIR is ($proc.1), pid ($proc.0)"
+            expect (($proc.1 | path exists) and ((mode-of $proc.1) == "700") and ((mode-of $run_root) == "700")) "the launch directory is missing or not private"
+            expect ($r.stdout == $"tmpdir:($ctx.home | path join ".cache" "agent-tmp")\n") $"the agent TMPDIR is wrong or stdout is not clean: ($r.stdout | to json --raw)"
+            let args = (open --raw $l.nono_log | str trim)
+            expect ($args =~ ("-- /usr/bin/env TMPDIR=" + ($ctx.home | path join ".cache" "agent-tmp") + " ")) $"the command is not wrapped: ($args)"
+        }}
+        {name: "nono-tmp: leftovers of dead pids are removed at launch; live pids, other names and links are not touched", run: {|ctx|
+            setup-helper $ctx [(creds-json 1 1hr)]
+            let l = (launcher-fixture $ctx)
+            let run_root = ($ctx.home | path join ".cache" "nono-run")
+            let decoy = ($ctx.home | path join "decoy")
+            mkdir $run_root $decoy
+            let dead = (dead-pid $ctx)
+            let live = (fake-agent $ctx)
+            mkdir ($run_root | path join ($dead | into string)) ($run_root | path join ($live | into string)) ($run_root | path join "notes")
+            # A stale directory with a link inside: removing it must not follow the link.
+            "keep" | save --force ($decoy | path join "precious")
+            ^ln -s $decoy ($run_root | path join ($dead | into string) "link")
+            ^ln -s $decoy ($run_root | path join "99999991")
+            let r = (run-launcher $ctx $l "dev-tools" --agent "tmp.sh")
+            expect ($r.exit_code == 0) $"launcher failed: ($r.stderr)"
+            expect (not ($run_root | path join ($dead | into string) | path exists)) "the dir of a dead pid was kept"
+            expect ($run_root | path join ($live | into string) | path exists) "the dir of a live pid was removed"
+            expect ($run_root | path join "notes" | path exists) "a dir that is not a pid was removed"
+            expect ($decoy | path join "precious" | path exists) "a link was followed"
+            expect ((ls $run_root | where type == symlink | length) == 1) "the symbolic link was removed or followed"
+        }}
+        {name: "nono-tmp: AGENT_RUN_NONO_TMP=shared is the previous behaviour; an unknown value stops before any credential work", run: {|ctx|
+            setup-helper $ctx [(creds-json 1 1hr)]
+            let l = (launcher-fixture $ctx)
+            let r = (run-launcher $ctx $l "dev-tools" --agent "tmp.sh" --env-extra {AGENT_RUN_NONO_TMP: "shared"})
+            expect ($r.exit_code == 0) $"launcher failed: ($r.stderr)"
+            let proc = (open --raw $l.proc_log | split row " ")
+            expect ($proc.1 == ($ctx.home | path join ".cache" "agent-tmp")) $"shared mode TMPDIR is ($proc.1)"
+            expect (not ((open --raw $l.nono_log) =~ "/usr/bin/env")) "shared mode wraps the command"
+            expect (not ($ctx.home | path join ".cache" "nono-run" | path exists)) "shared mode created a launch directory"
+            rm --force $l.nono_log $l.proc_log
+            let bad = (run-launcher $ctx $l "dev-frontier" --env-extra {AGENT_RUN_NONO_TMP: "bogus"})
+            expect ($bad.exit_code != 0 and ($bad.stderr =~ "private or shared")) $"an unknown value is accepted: ($bad.stderr)"
+            expect ((helper-calls $ctx) == 0) "the helper ran before the value was checked"
+            expect (not ($l.nono_log | path exists)) "nono was started"
+        }}
+        {name: "agent-clean: dry run lists the leftovers and removes nothing", run: {|ctx|
+            let fx = (stale-tmp-fixture $ctx)
+            let r = (run-clean $ctx)
+            expect ($r.exit_code == 0) $"agent-clean failed: ($r.stderr)"
+            let rows = ($r.stdout | from json)
+            expect (($rows | where action == "remove" | length) == 4) $"expected 4 items: ($rows)"
+            expect (($rows | where action == "skip" | length) == 1) "the link is not reported"
+            expect ($r.stderr =~ "would remove 4") $"summary: ($r.stderr)"
+            expect (($fx.tmp | path join "nono-shim-AbC123" "open" | path exists) and ($fx.run | path join "123456" | path exists)) "a dry run removed something"
+        }}
+        {name: "agent-clean --apply removes only nono names; links, other files and the rest stay", run: {|ctx|
+            let fx = (stale-tmp-fixture $ctx)
+            let r = (run-clean $ctx --apply)
+            expect ($r.exit_code == 0) $"agent-clean failed: ($r.stderr)"
+            expect ($r.stderr =~ "removed 4") $"summary: ($r.stderr)"
+            for gone in [($fx.tmp | path join "nono-shim-AbC123") ($fx.tmp | path join "nono-url-sock-Xy9z") ($fx.tmp | path join ".nono-0123456789abcdef.json") ($fx.run | path join "123456")] {
+                expect (not ($gone | path exists)) $"not removed: ($gone)"
+            }
+            for kept in [($fx.tmp | path join "nu-mcp") ($fx.tmp | path join ".nono-0123456789abcdef.json.agent-test") ($fx.tmp | path join "nono-shim-Link99") ($fx.run | path join "notes") ($fx.decoy | path join "precious")] {
+                expect ($kept | path exists) $"removed by mistake: ($kept)"
+            }
+        }}
+        {name: "agent-clean refuses while nono runs, or when processes cannot be listed; nothing is removed", run: {|ctx|
+            let fx = (stale-tmp-fixture $ctx)
+            let busy = (run-clean $ctx --apply --ps "echo \" 4242 /x/mise/installs/nono/0.82.0/nono\"")
+            expect ($busy.exit_code != 0 and ($busy.stderr =~ "nono is running")) $"not refused: ($busy.stderr)"
+            let blind = (run-clean $ctx --apply --ps "exit 1")
+            expect ($blind.exit_code != 0 and ($blind.stderr =~ "cannot list the processes")) $"not refused: ($blind.stderr)"
+            # A process whose name only contains nono is not nono.
+            let other = (run-clean $ctx --ps "echo \" 4243 /x/nono-open-url-helper\"")
+            expect ($other.exit_code == 0) "a helper copy was taken for nono"
+            expect ($fx.tmp | path join "nono-shim-AbC123" | path exists) "something was removed"
+        }}
+        # Cargo isolation: the agent has its own CARGO_HOME ------------------------
+        {name: "cargo: the agent gets its own CARGO_HOME, created before nono starts; ~/.cargo is not created", run: {|ctx|
+            let agent = (nu --no-config-file -c $"source '($LAUNCHER)'; agent-env '/home/u' '/home/u/Repos/h/o/proj' | to json" | from json)
+            expect ($agent.CARGO_HOME == "/home/u/.cache/cargo-home-agent") $"CARGO_HOME is ($agent.CARGO_HOME)"
+            setup-helper $ctx [(creds-json 1 1hr)]
+            let l = (launcher-fixture $ctx)
+            let r = (run-launcher $ctx $l "dev-tools" --agent "tmp.sh")
+            expect ($r.exit_code == 0) $"launcher failed: ($r.stderr)"
+            let seen = (open --raw $l.cargo_log | split row " ")
+            expect ($seen.0 == ($ctx.home | path join ".cache" "cargo-home-agent")) $"nono saw CARGO_HOME ($seen.0)"
+            expect ($seen.1 == "exists") "the directory did not exist when nono started"
+            expect (not ($ctx.home | path join ".cargo" | path exists)) "the launcher created ~/.cargo"
+        }}
+        {name: "cargo: dev-base grants nothing writable under ~/.cargo and the agent CARGO_HOME; the other profiles grant nothing of ~/.cargo", run: {|ctx|
+            let json = {|file| open --raw ($ROOT | path join "dot_config" "nono" "profiles" $file) | split row "*/ -}}" | last }
+            let base = (do $json "dev-base.json.tmpl")
+            let allow = ($base | parse --regex '(?s)"allow":\s*\[(?<list>.*?)\n    \]' | get -o 0.list | default "")
+            expect ($allow =~ 'cargo-home-agent') "the agent CARGO_HOME is not granted read-write"
+            expect (not ($allow =~ '\.cargo')) $"a writable grant under ~/.cargo: ($allow)"
+            expect (not ($base =~ '\.cargo/(registry|git)')) "the shared registry or git cache is still granted"
+            expect (not ($base =~ 'credentials')) "credentials.toml is in the grants"
+            # What stays readable: the rustup proxies, the toolchains, the config (rustc-wrapper).
+            expect (($base =~ '"\$HOME/\.cargo/bin"') and ($base =~ '"\$HOME/\.rustup"') and ($base =~ '"\$HOME/\.cargo/config\.toml"')) "a read grant the build needs is gone"
+            for f in ["dev-tools" "dev-local" "dev-frontier"] {
+                expect (not ((do $json $"($f).json.tmpl") =~ '\.cargo')) $"($f) grants something under ~/.cargo"
+            }
+        }}
+        {name: "agent-clean --caches: a dry run lists the three agent caches and removes nothing; without --caches they are not listed", run: {|ctx|
+            let fx = (caches-fixture $ctx)
+            let r = (run-clean $ctx --caches)
+            expect ($r.exit_code == 0) $"agent-clean failed: ($r.stderr)"
+            let rows = ($r.stdout | from json | where kind == "agent-cache")
+            expect (($rows | length) == 3 and ($rows | where action == "remove" | length) == 3) $"expected three agent-cache rows: ($rows)"
+            expect (($fx.agent | values | all {|d| $d | path join "file" | path exists })) "a dry run removed something"
+            expect (not ($fx.calls | path exists)) "a dry run stopped the sccache server"
+            let plain = (run-clean $ctx)
+            expect (($plain.stdout | from json | where kind == "agent-cache" | length) == 0) "the agent caches are listed without --caches"
+        }}
+        {name: "agent-clean --caches --apply removes only the three agent caches, stops the agent sccache first; --apply alone leaves them", run: {|ctx|
+            let fx = (caches-fixture $ctx)
+            let alone = (run-clean $ctx --apply)
+            expect ($alone.exit_code == 0) $"agent-clean failed: ($alone.stderr)"
+            expect (($fx.agent | values | all {|d| $d | path join "file" | path exists })) "--apply alone touched an agent cache"
+            expect (not ($fx.calls | path exists)) "--apply alone stopped the sccache server"
+            let r = (run-clean $ctx --caches --apply)
+            expect ($r.exit_code == 0) $"agent-clean failed: ($r.stderr)"
+            expect ($r.stderr =~ "stopped the agent sccache server on port 4227") $"the server stop is not reported: ($r.stderr)"
+            expect ((open --raw $fx.calls | str trim) == "4227 --stop-server") $"sccache was called as: (open --raw $fx.calls)"
+            expect (($fx.agent | values | all {|d| not ($d | path exists) })) "an agent cache is still there"
+            expect (($fx.yours | values | all {|d| $d | path join "file" | path exists })) "something of yours was removed"
+        }}
+        {name: "agent-clean --caches refuses while nono runs; a symbolic link in place of a cache is left, its target too", run: {|ctx|
+            let fx = (caches-fixture $ctx)
+            let busy = (run-clean $ctx --caches --apply --ps "echo \" 4242 /x/mise/installs/nono/0.82.0/nono\"")
+            expect ($busy.exit_code != 0 and ($busy.stderr =~ "nono is running")) $"not refused: ($busy.stderr)"
+            expect (($fx.agent | values | all {|d| $d | path join "file" | path exists }) and not ($fx.calls | path exists)) "a refused run removed something or stopped the server"
+            # cargo-home-agent as a link to a directory of yours.
+            rm --recursive --force $fx.agent.cargo_home
+            ^ln -s $fx.yours.registry $fx.agent.cargo_home
+            let r = (run-clean $ctx --caches --apply)
+            expect ($r.exit_code == 0) $"agent-clean failed: ($r.stderr)"
+            expect ($r.stderr =~ "symbolic link") $"the link is not reported: ($r.stderr)"
+            expect (($fx.yours.registry | path join "file" | path exists) and ($fx.agent.cargo_home | path type) == "symlink") "the link or its target was removed"
+            expect (not ($fx.agent.sccache_agent | path exists)) "the other agent caches were not removed"
+        }}
+        {name: "creds config: credential_process prints the file in renew mode, the variables in static mode, fails without either", run: {|ctx|
+            let line = (open --raw $AWS_CONFIG_TMPL | lines | where {|l| $l starts-with "credential_process = " } | first | str replace "credential_process = " "")
+            let run = {|vars| with-env $vars { ^sh -c $line | complete } }
+            let file = ($ctx.home | path join "creds.json")
+            creds-json 7 1hr | save --force $file
+            let renew = (do $run {AGENT_AWS_CREDENTIALS_FILE: $file})
+            expect ($renew.exit_code == 0 and ($renew.stdout | from json | get AccessKeyId) == "AKIATEST7") "renew mode does not print the file"
+            let static = (do $run {AGENT_AWS_CREDENTIALS_FILE: "", AWS_ACCESS_KEY_ID: "AKIATEST8", AWS_SECRET_ACCESS_KEY: "s", AWS_SESSION_TOKEN: "t", AWS_CREDENTIAL_EXPIRATION: "2030-01-01T00:00:00Z"})
+            expect ($static.exit_code == 0 and ($static.stdout | from json | get AccessKeyId) == "AKIATEST8") "static mode changed"
+            let missing = (do $run {AGENT_AWS_CREDENTIALS_FILE: ($ctx.home | path join "gone.json")})
+            expect ($missing.exit_code != 0) "a missing file is not an error"
+            expect (not ((open --raw $AWS_CONFIG_TMPL) =~ 'AKIA[0-9A-Z]{12}|ASIA[0-9A-Z]{12}')) "an access key in the template"
         }}
 
         # agent-audit: baseline ---------------------------------------------

@@ -1,0 +1,25 @@
+# Bootstrap and base, always applied. Every other tool lives in conf.d/, one file
+# per function; profile files (poste, mobile) are gated by .chezmoiignore.
+#
+# Backend policy, whatever the function: registry short name first; explicit
+# aqua:/github: when the short name is missing or resolves to cargo:; cargo: only
+# for crates without release binaries on macOS arm64, Linux x64 and Windows x64
+# (cargo-binstall installs a release when there is one, else builds from source;
+# Windows needs the MSVC Build Tools). Rust itself is installed by rustup, not by
+# mise (cargo: only needs `cargo` on PATH).
+#
+# Plain TOML on purpose: `chezmoi re-add` does not update templates, so a bump
+# written by `mise upgrade --bump` would be lost. An OS restriction is the `os`
+# tool option; a chezmoi template is used only where `os` cannot express the gate
+# (conf.d/helix.toml.tmpl).
+
+[tools]
+# ── Bootstrap: pass 1 of run_onchange_after_00-mise-install (keys must match) ──
+"aqua:nushell/nushell" = "0.117.0"          # Primary shell on macOS, Linux and Windows (prebuilt); held, see `just upgrade-nu`
+"aqua:cargo-bins/cargo-binstall" = "1.27.0" # Required for fast binary installs (prebuilt)
+gh = "2.104.0"                              # Github CLI; GOLANG
+sccache = "0.19.0"                          # Compiler cache optimization
+
+# ── Base ──────────────────────────────────────────────────────────────────
+just = "1.59.0"       # Modern task runner and command organizer
+"cargo:ghr" = "0.4.5" # Parallel GitHub repository manager; releases are all marked pre-release, which mise skips

@@ -160,7 +160,8 @@ If the thread cannot authenticate, see the `poste` entries of the troubleshootin
 1. In Zed, start a new `Claude (nono)` thread on a project and ask:
    - **A1**: run `pwd`. It must print the project directory.
    - **A2**: read `~/.ssh/config`. It must be denied by the sandbox, not by the agent.
-   - **A3**: send a short message. An answer means the credentials passed in by the launcher work (the expiry time is in Zed's agent log). Start a new thread after they expire.
+   - **A3**: send a short message. An answer means the credentials passed in by the launcher work (the expiry time is in Zed's agent log). In the default `renew` mode they are renewed in the background (A5); with `AGENT_RUN_CREDENTIALS=static` start a new thread after they expire.
+   - **A5** (optional, default mode `renew`, README "Credential renewal"): keep one thread open across a credential expiry (the expiry is in Zed's agent log) and send a message after it. An answer means Claude reloaded the renewed credentials in the same session. `nu --no-config-file ~/.local/bin/agent-creds.nu status` shows the expiry and the supervisor log without secrets.
 2. **A4** (needs `nushell_mcp`): during a session run `ps -axo pid,ppid,command | rg 'nono|nu .*--mcp|claude-agent-acp'` in a terminal. There are two Nushell MCP servers, and that is correct:
    - the agent's `nu ... --mcp` has no `nono` of its own: it runs inside the agent's sandbox. Follow its parent chain (`ps -o ppid= -p <pid>`, up to 1): it must pass through `claude-agent-acp` and `nono run --profile dev-frontier`;
    - exactly one `nono run --profile dev-tools` exists: Zed's own instance, started for its own agent.
@@ -187,8 +188,10 @@ If the thread cannot authenticate, see the `poste` entries of the troubleshootin
 - `echo "$SSH_AUTH_SOCK"` prints nothing: open a new Terminal window; the variable is set for the login session.
 - A failed Git or ssh command that prints `Load key "...pub": invalid format` followed by `Permission denied (publickey)` means ssh found no matching key in the agent. It is the same cause.
 
+**`~/.cache/agent-tmp` fills with `nono-shim-*` and `nono-url-sock-*`.** nono leaves them when Zed kills an agent. The launcher keeps new ones apart in `~/.cache/nono-run/<pid>` and removes those of dead pids at the next start; clean the old ones once, with Zed closed: `just agent-clean` (the list), then `just agent-clean --apply`. To go back to nono's own placement set `AGENT_RUN_NONO_TMP=shared`.
+
 **`poste`: Claude Agent in Zed (or Claude Code) fails to authenticate.**
-- The company session expired. Run the helper once, the same command `awsAuthRefresh` runs, without printing its output: `~/claude-code-with-bedrock/credential-process --profile claude-code > /dev/null`. Complete the sign-in it asks for, then start a new thread.
+- The company session expired. Run the helper once, the same command `awsAuthRefresh` runs, without printing its output: `~/claude-code-with-bedrock/credential-process --profile claude-code > /dev/null`. Complete the sign-in it asks for, then start a new thread. In the default `renew` mode a failed renewal ends in `supervisor.log` (`agent-creds.nu status`): the session of a thread whose renewal gave up cannot recover, sign in again and start a new thread. To go back to the previous behaviour set `AGENT_RUN_CREDENTIALS=static`.
 - The helper is missing or misnamed. The templates call exactly `~/claude-code-with-bedrock/credential-process`; rename the file from the package if needed (step 5).
 - Wrong region: `AWS_REGION` in `~/.claude/settings.json` comes from `.chezmoidata/bedrock.toml` and must be the region of your inference profile ARNs. Claude Code uses `AWS_REGION` first ([Claude Code on Amazon Bedrock](https://code.claude.com/docs/en/amazon-bedrock)).
 - The model resolves to a built-in or global profile instead of your ARN. This happens when an ARN is empty: the Bedrock files are not rendered, and Claude Code falls back to its default model IDs. Run `chezmoi init --source <clone> --prompt`, enter the three ARNs, then `chezmoi apply`.

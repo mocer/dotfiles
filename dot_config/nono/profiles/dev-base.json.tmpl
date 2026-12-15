@@ -20,10 +20,15 @@
     where Unix sockets may be created or connected (unix_socket_subtree_bind): the
     sccache server announces itself to its client through one, and the profiles that
     block the network would otherwise deny it.
-  - ~/.cargo/registry and ~/.cargo/git hold downloaded sources, and the mise
-    cache is ~/.cache/mise (Linux) or ~/Library/Caches/mise (macOS). These are
-    shared with your own builds: whatever the agent writes there is used later
-    with your privileges (agent-audit cannot see it).
+  - ~/.cache/cargo-home-agent is the agent's CARGO_HOME (agent-run.nu): registry
+    index, downloaded crates, git checkouts. Nothing under ~/.cargo is writable:
+    ~/.cargo/bin and ~/.rustup (the rustup proxies and the toolchains) and
+    ~/.cargo/config.toml (rustc-wrapper, [env]) are read-only, and
+    ~/.cargo/credentials.toml is not granted. Cargo finds ~/.cargo/config.toml
+    through the ancestors of the repository, whatever CARGO_HOME is.
+  - The mise cache is ~/.cache/mise (Linux) or ~/Library/Caches/mise (macOS). It is
+    shared with your own mise: whatever the agent writes there is used later with
+    your privileges (agent-audit cannot see it).
   The repository itself is read-write through workdir (`--allow-cwd`).
 
   The macOS ssh-agent socket (/var/run/com.apple.launchd.<random>/Listeners, where
@@ -62,10 +67,9 @@
       "$HOME/.gitconfig"
     ],
     "allow": [
-      "$HOME/.cargo/registry",
-      "$HOME/.cargo/git",
       "$HOME/.cache/sccache-agent",
       "$HOME/.cache/cargo-target-agent",
+      "$HOME/.cache/cargo-home-agent",
       "$HOME/.cache/mise",
       { "path": "$HOME/Library/Caches/mise", "when": "macos" }
     ],

@@ -1,0 +1,24 @@
+# General development and command-line utilities, secrets, JS runtime. Always applied.
+
+[tools]
+jj = "0.47.1"                        # Next-generation Git-compatible VCS with operation log and safety features
+git-cliff = "2.14.2"                 # Highly customizable changelog generator
+grex = "1.4.6"                       # Generate regular expressions from user-provided test cases
+hyperfine = "2.0.0"                  # Command-line benchmarking tool
+usql = "0.21.6"                      # Universal command-line interface for SQL databases (Postgres, MySQL, SQLite, etc.); GOLANG
+yq = "4.54.3"
+jaq = "3.1.2"                        # jq alternative with built-in support for YAML, CBOR, TOML, XML, and CSV/TSV
+bat = "0.26.1"                       # Cat clone with syntax highlighting
+"cargo:eza" = "0.23.5"               # Modern replacement for ls; no macOS release binary
+fd = "10.5.2"                        # File discovery (fd-find)
+ripgrep = "15.2.0"                   # Fast line-oriented search tool (rg)
+sd = "1.1.0"                         # Intuitive find and replace (sed alternative)
+skim = "5.9.0"                       # Fuzzy finder written in Rust (sk)
+bottom = "0.15.0"                    # Cross-platform graphical process/system monitor (btm)
+"aqua:ouch-org/ouch" = "0.8.3"       # Painless compression and decompression for any format
+"github:MilesCranmer/rip2" = "0.9.7" # A safer, rust-based alternative to the Unix `rm` command
+xh = "0.26.3"                        # Fast and user-friendly HTTP client
+"cargo:tokei" = "15.0.0"             # Blazing fast code statistics; GitHub releases have no assets
+deno = "2.9.8"                       # Secure runtime for JavaScript, TypeScript, and JSX
+sops = "3.13.3"                      # Edit and manage SOPS-encrypted secret files
+"aqua:str4d/rage" = "0.12.1"         # Modern and secure file encryption tool manage age-compatible identities

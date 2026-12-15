@@ -169,7 +169,7 @@ When it ends, open a new terminal, go to `<clone>` and run `just doctor`: every 
 3. If you also run Claude Code in a terminal, `/status` shows the resolved region.
 4. In a new Claude Agent thread ask which skills and instructions it sees. It must name `nushell` and `nushell-local`; if it does not, run `just doctor`.
 
-If the thread cannot authenticate, see the `poste` entries of the troubleshooting section.
+If the thread cannot authenticate, see the `poste` entries of the troubleshooting section. The credential modes `renew` and `static` (`AGENT_RUN_CREDENTIALS`, README "Credential renewal") belong to the agent launcher, which Windows does not have: `claude-acp` uses `awsAuthRefresh` directly.
 
 On Windows `claude-acp` is the only Claude entry and it runs without a sandbox: there is no nono here (WSL2 later), and without this entry profile `poste` would have no Claude. For the same reason `mcp__nushell__evaluate` asks before each call, and `mcp.nu` has no sandbox guard.
 
@@ -194,7 +194,7 @@ App Installer is pinned, so the upgrade skips it. The Microsoft Store updates it
 - A failed Git or ssh command that prints `Load key "...pub": invalid format` followed by `Permission denied (publickey)` means ssh found no matching key in the agent. It is the same cause.
 - Run `ssh-add -l` in PowerShell, not in Git Bash.
 
-**A `cargo:` tool compiles for a long time.** Some tools of `conf.d/cargo.toml` have no Windows binaries, so `mise install` builds them from source with the MSVC Build Tools. That is expected and the first build can take many minutes. sccache caches the compilation, so reruns are fast. If the install is interrupted, run `mise install` again; a tool that fails only produces a warning, and `just doctor` lists what is missing.
+**A `cargo:` tool compiles for a long time.** Some `cargo:` tools of `conf.d/` have no Windows binaries, so `mise install` builds them from source with the MSVC Build Tools. That is expected and the first build can take many minutes. sccache caches the compilation, so reruns are fast. If the install is interrupted, run `mise install` again; a tool that fails only produces a warning, and `just doctor` lists what is missing.
 
 **The terminal closes during the winget step.** An application of the running terminal (Alacritty) was upgraded. Everything before that step already finished; reopen the terminal.
 

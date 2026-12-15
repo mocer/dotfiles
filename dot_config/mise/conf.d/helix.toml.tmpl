@@ -1,0 +1,7 @@
+# Helix editor. Always applied. A template, not plain TOML: the postinstall (remove
+# the macOS quarantine attribute) exists on macOS only, and the `os` tool option
+# gates a whole entry, not one option. Bump the version here by hand:
+# `chezmoi re-add` does not update templates.
+
+[tools]
+helix = { version = "25.07.1"{{ if eq .chezmoi.os "darwin" }}, postinstall = 'xattr -dr com.apple.quarantine "$MISE_TOOL_INSTALL_PATH" || true'{{ end }} } # Post-modern modal text editor with built-in LSP

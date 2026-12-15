@@ -1,0 +1,8 @@
+# Shell and prompt. Always applied.
+
+[tools]
+carapace = "1.8.2"                                          # External completions for Nushell
+starship = "1.27.0"                                         # Minimal, blazing-fast, and infinitely customizable shell prompt
+atuin = "18.24.8"                                           # SQLite-backed shell history sync and search
+zoxide = "0.10.0"                                           # Smart cd command (z)
+usage = { version = "7.3.0", workflow = "publish-cli.yml" } # Usage is a spec and CLI for defining CLI tools

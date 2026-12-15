@@ -112,6 +112,8 @@ Maintenance recipes (run from the source directory, through Nushell):
 | `just nushell-init`       | regenerate the Nushell vendor autoload files            |
 | `just upgrade`            | upgrade mise, chezmoi, tools, Rust, and uv tools; on Windows also the winget applications, last; stops if `chezmoi status ~/.config/mise` is not empty |
 | `just upgrade-nu <ver>`   | move Nushell to `<ver>`; restores the old version if a check fails |
+| `just agent-clean [--caches] [--apply]` | list, or with `--apply` remove, the temporary files nono left in `~/.cache/agent-tmp` and `~/.cache/nono-run`; `--caches` adds the agent caches (`sccache-agent`, `cargo-target-agent`, `cargo-home-agent`) and stops the agent sccache server first (dry run by default; refuses while nono runs) (macOS, Linux) |
+| `just test-nono-tmp`      | check what nono leaves behind after each way a run can end (exit, SIGTERM, SIGKILL, process group); run outside the sandbox, with `--via launcher` for the launcher's layout, and again after a nono upgrade (macOS, Linux) |
 | `just test-agent`         | regression tests of the agent launcher environment (sccache) and of `agent-audit` (reviewed baseline); temporary directories only (macOS, Linux) |
 | `just nu-lint [paths...]` | write a Markdown report of `nu --ide-check` diagnostics (scripts and rendered config, or the given files and directories); exit 1 on any error |
 
@@ -133,8 +135,11 @@ them.
 
 Native applications (Alacritty, Zed, Cargo) do not see the environment
 activated by mise. They use stable links in `~/.local/bin` instead of
-versioned install paths: `nu`, `deno`, `sccache`, and on macOS and Linux `claude-agent-acp` (started by the agent launcher). Symbolic links on macOS and
-Linux, hard links (`.exe`) on Windows, refreshed after every install.
+versioned install paths: `nu`, `deno`, `sccache`, and on macOS and Linux `claude-agent-acp` and `nono`
+(both started by the agent launcher, which calls `~/.local/bin/nono` and never a mise
+shim, so the version that runs is the pin of the mise configuration). Symbolic links on macOS and
+Linux, hard links (`.exe`) on Windows, refreshed after every install; `just doctor` warns when
+`nono` does not match its pin or its install was pruned.
 
 ## What is managed
 
@@ -155,7 +160,7 @@ Same path on every OS:
 
 | File                         | Content                                                  |
 | ---------------------------- | -------------------------------------------------------- |
-| `~/.config/mise/`            | tool versions: `config.toml` and `conf.d/*.toml`         |
+| `~/.config/mise/`            | tool versions: `config.toml` (bootstrap) and `conf.d/*.toml` (one file per function) |
 | `~/.config/nono/profiles/`   | nono sandbox profiles `dev-base`, `dev-tools`, `dev-local`, `dev-frontier` (macOS, Linux; `dev-frontier` profile `poste` only) |
 | `~/.local/bin/agent-run.nu`  | launcher that runs an agent inside a nono profile        |
 | `~/.config/nono/aws-config`  | secret-free AWS config for the sandboxed Claude (macOS, Linux; profile `poste` only) |
@@ -174,12 +179,32 @@ Same path on every OS:
 
 ## Tools
 
-Tools are pinned to explicit versions in `dot_config/mise/config.toml`
-(always applied), `conf.d/cargo.toml` (always applied), or a profile file.
-Backend policy: registry short name or `aqua:`/`github:` first; `cargo:` only
-for crates without release binaries for macOS, Linux, and Windows. Those live
-in `conf.d/cargo.toml` and are installed by cargo-binstall, or built from
-source when no binary exists.
+Tools are pinned to explicit versions, one file per function:
+
+| File (`dot_config/mise/`) | Function                                                  | Applied                                  |
+| ------------------------- | --------------------------------------------------------- | ---------------------------------------- |
+| `config.toml`             | bootstrap (Nushell, cargo-binstall, gh, sccache), `just`, `ghr`, the backend policy | always                    |
+| `conf.d/shell.toml`       | carapace, starship, atuin, zoxide, usage                  | always                                   |
+| `conf.d/editor.toml`      | taplo, markdown-oxide, just-lsp, docker-language-server   | always                                   |
+| `conf.d/helix.toml.tmpl`  | Helix (macOS-only postinstall, hence a template)          | always                                   |
+| `conf.d/dev.toml`         | jj, git-cliff, command-line utilities, Deno, sops, rage   | always                                   |
+| `conf.d/rust.toml`        | Cargo subcommands: test, audit, coverage, edit            | always                                   |
+| `conf.d/python.toml`      | Python, uv, ruff, ty                                      | always                                   |
+| `conf.d/agent.toml`       | nono, claude-agent-acp (macOS, Linux), mlxcel (macOS)     | every profile, restricted by `os`        |
+| `conf.d/poste.toml`       | work tools                                                | profile `poste`                          |
+| `conf.d/mobile.toml`      | Android and Java tools                                    | profile `mobile`                         |
+
+The files are plain TOML: an OS restriction is the mise `os` option, so that
+`mise upgrade --bump` writes the new version back and `chezmoi re-add` keeps it
+(`re-add` does not update templates). `helix.toml.tmpl` is the exception: bump
+Helix by hand there.
+
+Backend policy, written once in `config.toml`: registry short name or
+`aqua:`/`github:` first; `cargo:` only for crates without release binaries for
+macOS, Linux, and Windows; cargo-binstall installs a release when there is one,
+otherwise the crate is built from source. A tool lives in the file of its
+function, whatever its backend. `chezmoi apply` removes the old
+`conf.d/cargo.toml` (`.chezmoiremove`).
 
 | Area                 | Tools                                                           |
 | -------------------- | --------------------------------------------------------------- |
@@ -243,7 +268,7 @@ and sets `XDG_DATA_HOME`, both to the empty directory `~/.cache/agent-tmp/nu-mcp
 (the launcher creates it; Nushell writes an `env.nu` into a missing one), so no
 autoload loads. Moving `XDG_DATA_HOME` also moves mise's data directory, so the
 entry sets `MISE_DATA_DIR=~/.local/share/mise` too; without it every mise shim
-(the launcher's `nono`, and `rg`, `just`, ... inside the server) fails: the server exposes `repo-dump`, `path add` and the std library
+(`rg`, `just`, ... inside the server) fails: the server exposes `repo-dump`, `path add` and the std library
 only. `just check-mcp` speaks JSON-RPC to the real server (through the launcher)
 and fails on anything else, including stderr output of an autoload file and a
 mise shim tool (`just --version`) that does not run inside the server; `just
@@ -294,9 +319,53 @@ the agent's own permission rules: every child process inherits it, and a process
 inside cannot widen it (`nono run` inside the sandbox cannot start). Windows has
 no nono (WSL2 later); `agent-run.nu` refuses to run there.
 
+**Overview.** What runs where, from the click in Zed to the agent:
+
+```
+Zed (or a terminal)
+ └─ agent-run.nu <profile> <command>                 OUTSIDE the sandbox
+     ├─ refuses a working directory that is not <GHR_ROOT>/<host>/<owner>/<repo>
+     ├─ agent-env: sccache, Cargo target and TMPDIR of the agent (created here)
+     ├─ removes the nono directories of dead launches (nono-run/<pid>)
+     ├─ dev-frontier only: agent-creds.nu start -> credentials file (read-only
+     │   for the agent), and a background supervisor that keeps it fresh
+     └─ exec ~/.local/bin/nono run --profile <profile> --allow-cwd [--read-file <creds>] \
+            -- /usr/bin/env TMPDIR=<agent TMPDIR> <command>
+         nono: unsandboxed parent (the supervisor of the `open` shim)
+          └─ the agent, sandboxed by the kernel: claude-agent-acp, its tools
+             (cargo, rustc, git, nu), the sccache server and its Nushell MCP server
+```
+
+- **Outside, out of the agent's reach:** the launcher; the company credential
+  helper, its refresh token, `~/.aws` and `~/claude-code-with-bedrock`; the
+  credential supervisor and `~/.local/state/agent-creds`; the nono supervisor;
+  `agent-audit` and `agent-clean`, which you run yourself.
+- **Inside:** the agent and everything it starts. It writes the repository, `~/.claude`
+  (`dev-frontier`), its own caches (`sccache-agent`, `cargo-target-agent`,
+  `cargo-home-agent`, `agent-tmp`), and the mise cache, which your own mise
+  shares. Your `~/.cargo` is read-only (`bin` and `config.toml`). The rest of
+  `$HOME` is not granted (the home directory is not even listable), apart from
+  the read-only toolchain paths, and the secrets are not granted at all.
+- **What crosses the boundary:** stdin and stdout (ACP and MCP speak over them,
+  untouched); short-lived credentials only (a read-only file, or variables in
+  `static` mode); a few environment variables (`TMPDIR`, `SCCACHE_*`,
+  `CARGO_TARGET_DIR`, `AWS_*`); network traffic, which is blocked or goes through
+  nono's proxy allowlist (the profiles in use; `dev-base` is open but only a base; table below).
+- **What it protects against:** the agent reading your secrets (SSH, Keychains,
+  `~/.aws`, the credential helper), sending data to a host that is not allowed,
+  writing outside the granted directories, and widening its own sandbox (nono
+  cannot nest).
+- **What it does not:** whatever the agent writes inside a granted directory and
+  something later runs with your privileges: Git hooks, build scripts and
+  templates in the repository, `~/.claude`, the mise cache.
+  `agent-audit` and the reviewed baseline are the answer for the repository; the
+  rest is under Known limits.
+
+Each part is described below: profiles, launcher, credentials, Zed, `agent-audit`.
+
 | Profile         | For                                          | Filesystem                                                                  | Network |
 | --------------- | -------------------------------------------- | --------------------------------------------------------------------------- | ------- |
-| `dev-base`      | base of the others                           | the repository read-write (`--allow-cwd`), toolchains read-only (mise, `~/.local/bin`, rustup, `~/.cargo/bin`, Git and Nushell config), Cargo registry/git, the mise cache and the agent-only caches read-write; no secrets | open |
+| `dev-base`      | base of the others                           | the repository read-write (`--allow-cwd`), toolchains read-only (mise, `~/.local/bin`, rustup, `~/.cargo/bin`, Git and Nushell config; `~/.cargo` only `bin` and `config.toml`), the mise cache and the agent-only caches (sccache, Cargo target, `CARGO_HOME`) read-write; no secrets | open |
 | `dev-tools`     | tool servers: the Nushell MCP server Zed starts for its own agent | as `dev-base`                                                               | blocked, except `localhost:4227` (sccache) |
 | `dev-local`     | an agent that talks to the local LLM (`mlxcel serve`) | as `dev-base`                                                      | blocked, except `localhost:<local_llm_port>` (default 8080) and `localhost:4227` |
 | `dev-frontier`  | Claude Code on Bedrock (profile `poste`)     | `dev-base` + `~/.claude` and `~/.claude.json` read-write + one secret-free AWS config | through nono's proxy: Bedrock runtime, Bedrock and STS of the region, `crates.io`, `index.crates.io`, `static.crates.io`, `github.com`; plus `localhost:4227` |
@@ -318,7 +387,9 @@ Profiles are templates in `dot_config/nono/profiles/`, rendered to
 nu --no-config-file ~/.local/bin/agent-run.nu <profile> <command> [args...]
 ```
 
-It `exec`s `nono run --profile <profile> --allow-cwd -- <command>`: the
+It `exec`s `~/.local/bin/nono run --profile <profile> --allow-cwd -- <command>` (the stable
+link, checked first: when it is missing or not executable the launcher stops with
+`run just refresh-links` before it touches the credentials): the
 directory the agent was started in is read-write, flags after the profile pass
 through, and stdin/stdout reach the agent untouched (ACP and MCP speak over
 them). Every launcher (Zed, a terminal, future tools) goes through it, so the
@@ -334,6 +405,40 @@ also sets, before `exec`:
   socket in `TMPDIR`, which is why `TMPDIR` is private and the only place sockets
   are granted. One agent session at a time: the server may outlive the session
   (idle timeout). `~/.cache/sccache` and `~/.cargo/target` are not writable.
+- **nono's own temporary files.** A supervised run makes `nono-shim-<rand>` (the
+  `open` shim and a 24 MB copy of the nono binary as its helper), `nono-url-sock-<rand>`
+  (the shim's socket, served by the unsandboxed supervisor) and `.nono-<hex>.json`
+  (the capability file, `NONO_CAP_FILE`) in the `TMPDIR` nono runs with, and removes
+  them only when it exits normally. Zed ends an agent by killing its process group,
+  so each session used to leave about 25 MB in `~/.cache/agent-tmp` (seen in Zed
+  sessions and read from the nono 0.82.0 source; `just test-nono-tmp` measures it). The launcher now
+  gives nono `~/.cache/nono-run/<pid>` as `TMPDIR` (`AGENT_RUN_NONO_TMP=private`, the
+  default) and hands the command its own `TMPDIR` back through `/usr/bin/env`; the
+  pid is the launcher's, which `exec` keeps, so the next launch removes the
+  directories of dead pids and nothing else. `AGENT_RUN_NONO_TMP=shared` is the
+  previous behaviour. The files of older sessions are removed by
+  `just agent-clean --apply` (close the agents first). The sandbox can write
+  nono's directory in either mode (the `default` profile grants `$TMPDIR`,
+  `/tmp` and `/var/folders` whatever their value), so this is tidiness and
+  per-session separation, not a new boundary: the agent can replace its own
+  `open` shim, which only the sandboxed child runs, while the supervisor never
+  executes anything from there and gates every URL by the profile's `open_urls`
+  (none here: all refused).
+- **Cargo home.** The agent has its own `CARGO_HOME=~/.cache/cargo-home-agent`
+  (registry index, downloaded crates, git checkouts, `cargo cache`); your `~/.cargo`
+  is not writable in the sandbox (`cargo cache --autoclean` run by the agent changed
+  your cache before). Cargo still reads your `~/.cargo/config.toml` (read-only):
+  `$HOME` is an ancestor of every repository, and Cargo reads `.cargo/config.toml`
+  in all of them, so `rustc-wrapper` keeps pointing at sccache, while
+  `CARGO_TARGET_DIR` and `SCCACHE_*` from the launcher win over the file (checked
+  with a scratch crate and `cargo config get`). Toolchains come through the
+  rustup proxies in `~/.cargo/bin` and `~/.rustup`, read-only, whatever `CARGO_HOME`
+  is. The agent's `CARGO_HOME/bin` is not on `PATH`: `cargo install` does not work
+  in the sandbox, install tools with mise. mise exports no `CARGO_HOME`; a
+  `CARGO_HOME` in a mise `[env]` (also in a parent `mise.toml`) would override the
+  launcher's, and `just doctor` warns about it. `~/.cargo/credentials.toml` is not
+  granted. `just agent-clean --caches` removes this directory and the other two
+  agent caches.
 - **Two caches, two limits.** The interactive shell (port 4226, `~/.cache/sccache`,
   `~/.cargo/target`) keeps `sccache_cache_size` (default 50G, `[env]` of
   `~/.cargo/config.toml`); the agent cache is capped at 10G, set only by the
@@ -373,13 +478,16 @@ refusals about the working directory (home, the repositories root, a host or an
 owner) come first and apply in both cases.
 
 **Credentials (`dev-frontier` only).** The launcher runs the `credential_process`
-of AWS profile `claude-code` (read from `~/.aws/config`) outside the sandbox,
-parses its JSON in memory, and passes only `AWS_ACCESS_KEY_ID`,
+of AWS profile `claude-code` (read from `~/.aws/config`) outside the sandbox and
+never prints its output. Two modes, `AGENT_RUN_CREDENTIALS` (default `renew`,
+described below; `static` is the rollback). In `static` mode it
+parses the JSON in memory, and passes only `AWS_ACCESS_KEY_ID`,
 `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_REGION` and
 `AWS_CREDENTIAL_EXPIRATION` to the sandboxed process. The helper's output is
 never printed; the expiry goes to stderr. If the helper fails or returns
-anything unusable the launcher exits non-zero and starts nothing. A session lasts
-as long as the credentials: start a new thread after the expiry.
+anything unusable the launcher exits non-zero and starts nothing (both modes). In
+`static` mode a session lasts as long as the credentials: start a new thread
+after the expiry.
 
 `~/.claude/settings.json` sets `AWS_PROFILE` and overrides the process
 environment, and the AWS SDK then prefers that profile over static keys. The
@@ -389,6 +497,43 @@ sandbox cannot read `~/.aws`, so the launcher also sets `AWS_CONFIG_FILE` to
 `AWS_SHARED_CREDENTIALS_FILE=/dev/null`. `settings.json` and `claude-acp` stay
 untouched. Claude still tries `awsAuthRefresh` at startup; inside the sandbox
 the helper is not reachable, so that attempt fails harmlessly.
+
+**Credential renewal (`AGENT_RUN_CREDENTIALS=renew`, the default).** Claude Code runs
+`credential_process` again shortly before the credentials it holds expire (about
+30 s before; verified on 2.1.333, with synthetic credentials and with a real
+session that crossed an expiry). The helper returns newer credentials only in the
+last ~11-45 s before the expiry, without a sign-in (measured). In `renew` mode the
+launcher therefore passes a file instead of variables:
+
+- `agent-creds.nu start` runs the helper once outside the sandbox (failure: nothing
+  starts) and writes the credentials, as the helper's JSON, to
+  `~/.local/state/agent-creds/<pid>/credentials.json` (file 600, directory 700).
+  `nono --read-file` grants exactly that file read-only: the profile is unchanged,
+  and `~/.local/state` is not granted to the agent, which cannot replace the file.
+- `agent-creds.nu supervise` runs in the background (own stdio: ACP stays clean).
+  Five minutes before the `Expiration` it asks the helper again and replaces the
+  file with a rename. If the helper returns the same credentials it polls every
+  30 s; on errors it retries with a growing delay, six times at most, and gives up
+  (exit 1, directory removed) when the credentials have been expired for 2 minutes.
+- The supervisor stops when the agent ends (it watches the pid that `exec` keeps)
+  and removes the directory. When Zed ends the agent it also kills the supervisor
+  before it can clean up (seen with Zed): the directory stays, `status` shows the
+  agent as gone, and the file is usable only until its own `Expiration` (at most
+  an hour; mode 600 in a mode 700 directory, granted to no sandbox). The next start
+  deletes it.
+- The AWS config (`aws-config`) reads the file through
+  `AGENT_AWS_CREDENTIALS_FILE`; without that variable it behaves as before.
+- Only temporary credentials cross the boundary; the refresh token, `~/.aws` and
+  `~/claude-code-with-bedrock` stay outside. The log (`supervisor.log`, next to the
+  file) has times, expiries and exit codes, never credentials.
+
+Diagnose without secrets: `nu --no-config-file ~/.local/bin/agent-creds.nu status`
+(agent running or gone, expiry, last log lines). When a supervisor gives up (the
+helper keeps failing, for example when its sign-in expired) its log is kept in
+`~/.local/state/agent-creds/last-failure.log` (replaced by the next failure) and
+`status` shows its end. Back to the previous behaviour:
+set `AGENT_RUN_CREDENTIALS=static` (in the `env` of the Zed agent entry, or in the
+terminal that starts the launcher); nothing else changes.
 
 **Zed.**
 
@@ -409,7 +554,7 @@ the helper is not reachable, so that attempt fails harmlessly.
   agent: two instances is normal, and each runs under the profile of its client.
 
 **`agent-audit`.** The sandbox does not stop what the agent writes inside the
-repository, in `~/.claude` and in the shared Cargo caches, and that runs later
+repository, in `~/.claude` and in the mise cache, and that runs later
 with your privileges. After a session, outside the sandbox and inside the
 repository, run `agent-audit`: it returns `{kind, item}` rows for Git hooks,
 local Git config keys that run programs (`core.hooksPath`, `core.fsmonitor`,
@@ -435,8 +580,9 @@ reviewed:
 - **Why outside nono, and why that location.** The marker is your decision, so the
   agent must not be able to write it. No profile grants `~/.local/state/agent-audit`
   or a parent (`~/.local/bin` and `~/.local/state/mise` are read-only; checked with
-  `nono why --self --path ... --op write`); `~/.cache`, `~/.claude` and `~/.cargo`
-  are writable and are not used. The command refuses when `NONO_CAP_FILE` is set,
+  `nono why --self --path ... --op write`); `~/.cache` and `~/.claude` are
+  writable and are not used (`~/.cargo` is read-only now, and not a place for state
+  either). The command refuses when `NONO_CAP_FILE` is set,
   when the home directory cannot be listed, when stdin is not a terminal (it asks
   for a `y`: a pipe or a script cannot answer), outside the chezmoi source, on a
   detached HEAD, and when the work tree is not exactly HEAD. Never add a grant for
@@ -444,7 +590,7 @@ reviewed:
 - **What it guarantees.** One commit of one repository is what you reviewed. It
   does not say the applied configuration equals it (an unapplied commit, or a
   changed `~/.claude`, still shows as `claude-config`), nor that anything outside
-  the dotfiles (`~/.claude.json`, the shared Cargo caches) is safe.
+  the dotfiles (`~/.claude.json`, the mise cache) is safe.
 - **A tree is HEAD only if** `git status` against a throw-away index built from
   HEAD is empty, untracked and ignored files included (chezmoi reads them; a
   `.DS_Store` is ignored). The real index is not used: `assume-unchanged`,
@@ -489,10 +635,16 @@ Found by the tests (macOS, nono 0.82.0):
   chezmoi, but only for files chezmoi manages. On macOS and Linux no unsandboxed
   Claude reads `~/.claude` from Zed anymore (there is no `claude-acp` entry), but a
   `claude` started by hand in a terminal still does.
-- **Shared Cargo state is a persistence channel.** `~/.cargo/registry`,
-  `~/.cargo/git` and the mise cache are read-write and also used by your builds
-  outside the sandbox; `agent-audit` cannot see them. (The target directory and
-  the sccache cache are agent-only.)
+- **The mise cache is a persistence channel.** `~/.cache/mise` (macOS:
+  `~/Library/Caches/mise`) is read-write and also used by your own mise;
+  `agent-audit` cannot see it. Cargo is not shared any more: the target
+  directory, the sccache cache and `CARGO_HOME` are agent-only.
+- **Cargo in the sandbox starts from nothing.** The first build downloads the
+  crates again (its own `CARGO_HOME`), and the first round of sccache lookups
+  misses because the crate sources are at another path. `cargo install` does not
+  work (nothing under `~/.cargo` is writable, `CARGO_HOME/bin` is not on `PATH`):
+  install tools with mise. `cargo cache` acts on the agent's directory, not on
+  yours.
 - **`dev-base` has open network** (a profile cannot lift an inherited block, so
   the base cannot block). Use `dev-tools` or `dev-local` for anything that does
   not need the network.
@@ -507,8 +659,16 @@ Found by the tests (macOS, nono 0.82.0):
   itself, and the sandbox cannot recreate it (its parent `~/.cache` is not
   writable). The launcher recreates the directories at the next start;
   `cargo clean -p <crate>` works.
-- **Credentials last as long as the cached helper credentials**: the launcher
-  passes whatever remaining validity the helper returns (printed at start).
+- **`nono why --self` fails inside the sandbox in `private` mode.** nono accepts a
+  capability file only under its temp roots (`TMPDIR`, `/tmp`, `/var/folders`), and
+  the agent's `TMPDIR` is `agent-tmp` while the file is in `~/.cache/nono-run/<pid>`:
+  it prints `path must be in a temp directory`. `nono why` outside the sandbox is
+  unaffected. `AGENT_RUN_NONO_TMP=shared` brings it back.
+- **Credentials last as long as the cached helper credentials** (`static`
+  mode only): the launcher passes whatever remaining validity the helper returns
+  (printed at start). The default `renew` mode removes that limit while the helper
+  can hand out newer credentials without an interactive sign-in; when its
+  sign-in expires, sign in again and start a new thread (see "Credential renewal").
 - `localhost` is closed except the profile's own ports; `open_port` is
   bidirectional, so the agent may also listen on them. `nono why` does not model
   `open_port`: trust the tests.
@@ -550,6 +710,7 @@ Zed rewrites its settings file when settings change from the UI: run
 ├── .chezmoidata/               # bedrock.toml, mpv.toml
 ├── .chezmoiexternal.toml.tmpl  # alacritty-theme clone; pinned Nushell agent skill (poste)
 ├── .chezmoiignore              # profile and per-OS gating
+├── .chezmoiremove              # targets that moved: removed on apply
 ├── .chezmoiscripts/            # run_onchange install, links, Nushell init, mobile targets
 ├── .chezmoitemplates/          # shared templates: nushell, alacritty, zed, helix, gh, mpv, helpers
 ├── AppData/Roaming/            # Windows targets (include the shared templates)

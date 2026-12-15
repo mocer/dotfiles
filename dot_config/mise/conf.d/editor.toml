@@ -1,0 +1,8 @@
+# Language servers and formatters for the editor. Always applied.
+# Helix itself is in helix.toml.tmpl (its postinstall is macOS only).
+
+[tools]
+taplo = "0.10.0"                                  # Feature-rich TOML toolkit, linter, and formatter
+"github:Feel-ix-343/markdown-oxide" = "0.25.12"   # Markdown LSP
+"cargo:just-lsp" = "0.13.1"                       # Just LSP
+"github:docker/docker-language-server" = "0.20.1" # Dockerfile LSP

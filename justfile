@@ -1,7 +1,6 @@
 # Recipes run through Nushell on every OS: same syntax on macOS, Linux, Windows.
 # Multi-line logic lives in scripts/*.nu, not here.
 set shell := ["nu", "-c"]
-set windows-shell := ["nu", "-c"]
 
 # Display the available dotfiles maintenance tasks.
 default:
@@ -34,6 +33,14 @@ upgrade-nu version:
 # Write a Markdown report of `nu --ide-check` diagnostics (scripts and rendered config, or the given paths).
 nu-lint *paths:
     nu scripts/nu-lint.nu {{paths}}
+
+# Remove the temporary files nono left behind in ~/.cache/agent-tmp and ~/.cache/nono-run; --caches adds the agent caches (sccache, target, CARGO_HOME) (dry run; add --apply to delete; refuses while nono runs) (macOS, Linux).
+agent-clean *flags:
+    nu scripts/agent-clean.nu {{flags}}
+
+# Check what nono leaves behind after each way a run can end; run OUTSIDE the sandbox, with Zed closed for --via launcher (macOS, Linux).
+test-nono-tmp *flags:
+    nu scripts/test-nono-tmp.nu {{flags}}
 
 # Regression tests of the agent launcher environment (sccache) and of agent-audit (reviewed baseline); temporary directories only (macOS, Linux).
 test-agent:

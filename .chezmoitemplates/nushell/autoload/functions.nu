@@ -109,8 +109,9 @@ const CHEZMOI_COMMENT = '(?s)[{][{]-?\s*/\*.*?\*/\s*-?[}][}]'
 # Directory of the reviewed baselines. The nono profiles grant no write access to
 # it or to any parent (checked with `nono why --self`): `~/.local/bin` and
 # `~/.local/state/mise` are read-only, `~/.local` and `~/.local/state` are not
-# granted. Do not add a grant for it, and do not move it under ~/.cache, ~/.claude
-# or ~/.cargo, which the profiles make writable.
+# granted. Do not add a grant for it, and do not move it under ~/.cache or ~/.claude,
+# which the profiles make writable. ~/.cargo is read-only in the sandbox now (the
+# agent has its own CARGO_HOME), but it is not a place for state either.
 def audit-state-dir []: nothing -> string {
     $nu.home-dir | path join ".local" "state" "agent-audit"
 }
