@@ -4,9 +4,9 @@
 [tools]
 "github:EmbarkStudios/cargo-about" = "0.9.3"        # Generates third-party license attribution from Cargo metadata.
 "aqua:rustsec/rustsec/cargo-audit" = "0.23.0"       # Audits Cargo.lock for security vulnerabilities
-cargo-deny = "0.20.2"                               # License and dependency auditor
-"aqua:nextest-rs/nextest/cargo-nextest" = "0.9.152" # Next-generation test runner for Rust
-"github:xd009642/tarpaulin" = "0.37.6"              # Code coverage tool
+cargo-deny = "0.22.3"                               # License and dependency auditor
+"aqua:nextest-rs/nextest/cargo-nextest" = "0.9.154" # Next-generation test runner for Rust
+"github:xd009642/tarpaulin" = "0.38.1"              # Code coverage tool
 "github:watchexec/cargo-watch" = "8.5.3"            # Watches project files and runs cargo commands on change
 "cargo:cargo-cache" = "0.8.3"                       # Manage/clean cargo home ($CARGO_HOME) cache; no release binaries
 "cargo:cargo-edit" = "0.13.14"                      # Provides add, rm, set-version, upgrade; no release binaries

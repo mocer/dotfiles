@@ -1,7 +1,7 @@
 # Python interpreter, package manager and tooling. Always applied.
 
 [tools]
-python = "3.15.2" # Python interpreter
-uv = "0.13.8"     # Python package manager
-ruff = "0.17.5"   # Python linter
-ty = "0.0.104"    # Python type checker
+python = "3.15.3" # Python interpreter
+uv = "0.13.15"     # Python package manager
+ruff = "0.17.7"   # Python linter
+ty = "1.4.0"    # Python type checker

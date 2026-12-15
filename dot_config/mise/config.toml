@@ -16,9 +16,9 @@
 [tools]
 # ── Bootstrap: pass 1 of run_onchange_after_00-mise-install (keys must match) ──
 "aqua:nushell/nushell" = "0.117.0"          # Primary shell on macOS, Linux and Windows (prebuilt); held, see `just upgrade-nu`
-"aqua:cargo-bins/cargo-binstall" = "1.27.0" # Required for fast binary installs (prebuilt)
-gh = "2.104.0"                              # Github CLI; GOLANG
-sccache = "0.19.0"                          # Compiler cache optimization
+"aqua:cargo-bins/cargo-binstall" = "1.30.0" # Required for fast binary installs (prebuilt)
+gh = "2.107.0"                              # Github CLI; GOLANG
+sccache = "0.21.0"                          # Compiler cache optimization
 
 # ── Base ──────────────────────────────────────────────────────────────────
 just = "1.59.0"       # Modern task runner and command organizer
