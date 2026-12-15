@@ -513,8 +513,15 @@ launcher therefore passes a file instead of variables:
 - `agent-creds.nu supervise` runs in the background (own stdio: ACP stays clean).
   Five minutes before the `Expiration` it asks the helper again and replaces the
   file with a rename. If the helper returns the same credentials it polls every
-  30 s; on errors it retries with a growing delay, six times at most, and gives up
-  (exit 1, directory removed) when the credentials have been expired for 2 minutes.
+  30 s; on errors it retries with a growing delay (the factor stops at 6). After a
+  sleep of the machine it renews at the first tick, even when the credentials have
+  been expired for a long time, and logs "credentials expired ... renewing now".
+  It gives up (exit 1, directory removed) only when the credentials are past their
+  expiry plus 2 minutes and six renewals made since the expiry have failed.
+  A helper call that has not answered after 10 minutes (it may wait for a sign-in
+  nobody completes) is killed and counts as a failed attempt ("did not answer
+  within 10min"); a call that took more than a minute and succeeded is noted in
+  the "renewed" line ("the helper took ..."). `--helper-timeout 0sec` removes the limit.
 - The supervisor stops when the agent ends (it watches the pid that `exec` keeps)
   and removes the directory. When Zed ends the agent it also kills the supervisor
   before it can clean up (seen with Zed): the directory stays, `status` shows the
@@ -629,6 +636,11 @@ matches the command text. It is not a boundary; the profile is.
 
 Found by the tests (macOS, nono 0.82.0):
 
+- **While the Mac sleeps nothing runs**, so the credentials of an agent can
+  expire in the meantime. The supervisor renews them at the first tick after the
+  wake; a message sent in the seconds between the wake and the renewal can fail
+  with a credentials error. Send it again once `supervisor.log` (see `status`)
+  shows "renewed".
 - **`~/.claude` is read-write in `dev-frontier`**: the agent can change
   `settings.json` (hooks, env), `CLAUDE.md` and skills, which Claude Code runs
   or follows outside the sandbox later. `agent-audit` reports drift against

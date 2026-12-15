@@ -172,7 +172,7 @@ def creds-json [n: int, life: duration]: nothing -> string {
 }
 
 # A credential helper stub and ~/.aws/config of the fixture. Each call answers the
-# next response ("FAIL" exits 1, anything else is printed as it is); the last one is
+# next response ("HANG" never answers, "FAIL" exits 1, anything else is printed as it is); the last one is
 # repeated. The number of calls is in helper/queue/n.
 def setup-helper [ctx: record, responses: list<string>]: nothing -> nothing {
     let dir = ($ctx.home | path join "helper")
@@ -180,7 +180,7 @@ def setup-helper [ctx: record, responses: list<string>]: nothing -> nothing {
     mkdir $queue ($ctx.home | path join ".aws")
     for r in ($responses | enumerate) { $r.item | save --force ($queue | path join ($r.index + 1 | into string)) }
     $responses | last | save --force ($queue | path join "last")
-    "#!/bin/sh\nq=\"$(dirname \"$0\")/queue\"\nn=$(cat \"$q/n\" 2>/dev/null || echo 0)\nn=$((n+1))\necho $n > \"$q/n\"\nf=\"$q/$n\"\n[ -f \"$f\" ] || f=\"$q/last\"\nif [ \"$(cat \"$f\")\" = FAIL ]; then echo 'synthetic helper failure: refresh token expired' >&2; exit 1; fi\ncat \"$f\"\n"
+    "#!/bin/sh\nq=\"$(dirname \"$0\")/queue\"\nn=$(cat \"$q/n\" 2>/dev/null || echo 0)\nn=$((n+1))\necho $n > \"$q/n\"\nf=\"$q/$n\"\n[ -f \"$f\" ] || f=\"$q/last\"\nif [ \"$(cat \"$f\")\" = HANG ]; then exec sleep 61; fi\nif [ \"$(cat \"$f\")\" = FAIL ]; then echo 'synthetic helper failure: refresh token expired' >&2; exit 1; fi\ncat \"$f\"\n"
     | save --force ($dir | path join "helper.sh")
     ^chmod +x ($dir | path join "helper.sh")
     $"[profile claude-code]\nregion = eu-central-1\ncredential_process = ($dir)/helper.sh\n" | save --force ($ctx.home | path join ".aws" "config")
@@ -227,6 +227,13 @@ def wait-until [what: string, cond: closure, timeout: duration = 15sec]: nothing
 
 # The agent of a test: a process that lives until reaped.
 def fake-agent [ctx: record]: nothing -> int { spawn-bg $ctx "exec sleep 300" }
+
+# Simulate a sleeping machine: freeze the supervisor at once, wait <total>, resume it.
+def sleep-supervisor [pid: int, total: duration]: nothing -> nothing {
+    ^kill -STOP ($pid | into string)
+    sleep $total
+    ^kill -CONT ($pid | into string)
+}
 
 def session-dir [ctx: record, pid: int]: nothing -> string {
     $ctx.home | path join ".local" "state" "agent-creds" ($pid | into string)
@@ -491,20 +498,78 @@ def cases []: nothing -> list<record> {
             expect ($before =~ 'AKIATEST1') "fixture"
         }}
         {name: "creds C6: retries are bounded: the supervisor gives up and leaves no credentials", run: {|ctx|
-            setup-helper $ctx [(creds-json 1 6sec) "FAIL"]
+            # Failures before the expiry never stop the supervisor: it gives up only
+            # after the expiry (+ grace) and `--attempts` failed renewals since then.
+            setup-helper $ctx [(creds-json 1 3sec) "FAIL"]
             let agent = (fake-agent $ctx)
             expect ((run-creds $ctx start claude-code ($agent | into string)).exit_code == 0) "start failed"
-            let sup = (start-supervisor $ctx $agent "--lead" "5sec" "--step" "50ms" "--backoff" "100ms" "--attempts" "3")
+            let sup = (start-supervisor $ctx $agent "--lead" "5sec" "--step" "50ms" "--backoff" "100ms" "--attempts" "3" "--grace" "0sec")
             wait-until "the supervisor to stop" {|| not (alive $sup) } 15sec
-            expect ((helper-calls $ctx) == 4) $"helper called ((helper-calls $ctx)) times, expected 1 start + 3 attempts"
+            expect ((helper-calls $ctx) >= 4) $"helper called ((helper-calls $ctx)) times, expected 1 start + the failures before the expiry + 3 after it"
             expect (not (session-dir $ctx $agent | path exists)) "credentials were left behind"
             # The reason survives the directory, without a credential, and status shows it.
             let kept = ($ctx.home | path join ".local" "state" "agent-creds" "last-failure.log")
             expect ($kept | path exists) "the log of the failure was not kept"
-            expect ((open --raw $kept) =~ "gave up after 3") "the reason is not in the kept log"
+            expect ((open --raw $kept) =~ "gave up after 3 attempts since the expiry") "the reason is not in the kept log"
             let s = (run-creds $ctx status)
             expect ($s.stderr =~ "last failure" and $s.stderr =~ "refresh token expired") $"status does not show it: ($s.stderr)"
             expect (not (((open --raw $kept) + $s.stderr) =~ "AKIATEST|SECRETTEST|TOKENTEST")) "a credential in the failure log"
+        }}
+        {name: "creds C10: after a simulated sleep past expiry + grace the supervisor renews at the first tick", run: {|ctx|
+            setup-helper $ctx [(creds-json 1 3sec) (creds-json 2 1hr)]
+            let agent = (fake-agent $ctx)
+            expect ((run-creds $ctx start claude-code ($agent | into string)).exit_code == 0) "start failed"
+            let sup = (start-supervisor $ctx $agent "--lead" "1sec" "--step" "100ms" "--grace" "1sec")
+            sleep-supervisor $sup 6sec
+            wait-until "the new credentials after the wake" {|| (current-key $ctx $agent) == "AKIATEST2" } 5sec
+            expect (alive $sup) "the supervisor stopped instead of renewing"
+            expect ((helper-calls $ctx) == 2) $"helper called ((helper-calls $ctx)) times"
+            let log = (open --raw (session-dir $ctx $agent | path join "supervisor.log"))
+            expect (($log | lines | where {|l| $l =~ 'expired .* ago .*renewing now' } | length) == 1) $"the expired line is not there exactly once: ($log)"
+            expect ($log =~ "renewed, new credentials expire") "no renewed line"
+            expect (not ($log =~ "AKIATEST|SECRETTEST|TOKENTEST")) "a credential in the log"
+        }}
+        {name: "creds C11: after a simulated sleep, a failing helper is retried a bounded number of times, then the supervisor gives up", run: {|ctx|
+            setup-helper $ctx [(creds-json 1 3sec) "FAIL"]
+            let agent = (fake-agent $ctx)
+            expect ((run-creds $ctx start claude-code ($agent | into string)).exit_code == 0) "start failed"
+            let sup = (start-supervisor $ctx $agent "--lead" "1sec" "--step" "100ms" "--grace" "1sec" "--backoff" "100ms" "--attempts" "3")
+            sleep-supervisor $sup 6sec
+            wait-until "the supervisor to give up" {|| not (alive $sup) } 10sec
+            expect ((helper-calls $ctx) == 4) $"helper called ((helper-calls $ctx)) times, expected 1 start + 3 attempts"
+            expect (not (session-dir $ctx $agent | path exists)) "credentials were left behind"
+            let kept = ($ctx.home | path join ".local" "state" "agent-creds" "last-failure.log")
+            let text = (open --raw $kept)
+            expect ($text =~ "gave up after 3 attempts since the expiry") $"the attempts are not named: ($text)"
+            expect ($text =~ "refresh token expired") "the helper's message is not in the log"
+            expect ($text =~ 'expired .* ago') "no expired line"
+            expect (not ($text =~ "AKIATEST|SECRETTEST|TOKENTEST")) "a credential in the failure log"
+        }}
+        {name: "creds C12b: after a simulated sleep, a helper that keeps returning the expired cached credentials is bounded too", run: {|ctx|
+            setup-helper $ctx [(creds-json 1 3sec) (creds-json 9 (-1min))]
+            let agent = (fake-agent $ctx)
+            expect ((run-creds $ctx start claude-code ($agent | into string)).exit_code == 0) "start failed"
+            let sup = (start-supervisor $ctx $agent "--lead" "1sec" "--step" "100ms" "--grace" "1sec" "--backoff" "100ms" "--attempts" "3")
+            sleep-supervisor $sup 6sec
+            wait-until "the supervisor to give up" {|| not (alive $sup) } 10sec
+            expect ((helper-calls $ctx) == 4) $"helper called ((helper-calls $ctx)) times, expected 1 start + 3 attempts"
+            expect (not (session-dir $ctx $agent | path exists)) "credentials were left behind"
+            let text = (open --raw ($ctx.home | path join ".local" "state" "agent-creds" "last-failure.log"))
+            expect ($text =~ "gave up after 3 attempts since the expiry" and $text =~ "already expired") $"reason: ($text)"
+            expect (not ($text =~ "AKIATEST|SECRETTEST|TOKENTEST")) "a credential in the failure log"
+        }}
+        {name: "creds C13: a helper that never answers is killed after --helper-timeout, counted as a failed attempt, and bounded", run: {|ctx|
+            setup-helper $ctx [(creds-json 1 3sec) "HANG"]
+            let agent = (fake-agent $ctx)
+            expect ((run-creds $ctx start claude-code ($agent | into string)).exit_code == 0) "start failed"
+            let sup = (start-supervisor $ctx $agent "--lead" "5sec" "--step" "50ms" "--backoff" "100ms" "--attempts" "2" "--grace" "0sec" "--helper-timeout" "500ms")
+            wait-until "the supervisor to give up" {|| not (alive $sup) } 20sec
+            let text = (open --raw ($ctx.home | path join ".local" "state" "agent-creds" "last-failure.log"))
+            expect ((helper-calls $ctx) >= 3) $"helper called ((helper-calls $ctx)) times: ($text)"
+            expect ($text =~ "did not answer within 500ms") $"the timeout is not in the log: ($text)"
+            expect ($text =~ "gave up after 2 attempts since the expiry") $"reason: ($text)"
+            expect (not (session-dir $ctx $agent | path exists)) "credentials were left behind"
+            expect ((do { ^pgrep -f "sleep 61" } | complete).exit_code != 0) "a hung helper was left running"
         }}
         {name: "creds C8: the supervisor stops, and removes the credentials, when the agent ends", run: {|ctx|
             setup-helper $ctx [(creds-json 1 1hr)]

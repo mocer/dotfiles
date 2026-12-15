@@ -37,7 +37,10 @@ def fail [msg: string]: nothing -> nothing {
 
 # Run the credential_process of an AWS profile and return its credentials and the
 # profile's region. Fails (error) when the helper fails or returns anything unusable.
-def helper-credentials [aws_profile: string]: nothing -> record {
+# <timeout> above 0: the helper (its whole process group) is killed when it has not
+# answered by then, for example while it waits for a sign-in nobody completes. The
+# supervisor sets it; `start` and `fetch` leave it at 0 (no limit: the user is there).
+def helper-credentials [aws_profile: string, timeout: duration = 0sec]: nothing -> record {
     let config = ($nu.home-dir | path join ".aws" "config")
     if not ($config | path exists) {
         error make {msg: $"($config) not found"}
@@ -70,7 +73,25 @@ def helper-credentials [aws_profile: string]: nothing -> record {
         | parse --regex '"(?<quoted>[^"]*)"|(?<plain>\S+)'
         | each {|w| if ($w.quoted | is-not-empty) { $w.quoted } else { $w.plain } }
     )
-    let result = (do { ^($words | first) ...($words | skip 1) } | complete)
+    let result = if $timeout > 0sec {
+        # Watchdog in sh: the helper runs in its own process group (job control) and a
+        # sleeping subshell (stdout closed: it must not hold the pipe) terminates the
+        # group at the deadline; the helper then ends with 143 (128 + SIGTERM).
+        let script = 't=$1; shift; set -m; "$@" & p=$!; (sleep "$t"; kill -TERM -- "-$p" 2>/dev/null) >/dev/null 2>&1 & w=$!; wait "$p"; rc=$?; kill -TERM -- "-$w" 2>/dev/null; exit "$rc"'
+        # Whole milliseconds spelled with a dot: `into string` of a float follows the locale.
+        let ms = ($timeout / 1ms | math ceil | into int)
+        let seconds = $"($ms // 1000).(($ms mod 1000) | into string | fill --alignment right --character '0' --width 3)"
+        let started = (date now)
+        let done = (do { ^sh -c $script sh $seconds ...$words } | complete)
+        # 143 after (nearly) the whole timeout is the watchdog; a helper that ends by
+        # itself with 143 sooner is an ordinary failure.
+        if $done.exit_code == 143 and ((date now) - $started) >= ($timeout * 0.9) {
+            error make {msg: $"the credential helper did not answer within ($timeout) \(waiting for a sign-in?\), stopped"}
+        }
+        $done
+    } else {
+        do { ^($words | first) ...($words | skip 1) } | complete
+    }
     if $result.exit_code != 0 {
         let hint = ($result.stderr | ansi strip | lines | where {|l| $l | is-not-empty } | last 3 | str join " / ")
         error make {msg: $"credential helper failed \(exit ($result.exit_code)\). ($hint)"}
@@ -132,8 +153,8 @@ def remove-stale-sessions []: nothing -> nothing {
 }
 
 # Fetch the helper once; the next call of the loop decides what to do with it.
-def renew-credentials [file: string, aws_profile: string, current: datetime]: nothing -> record {
-    let fetched = (helper-credentials $aws_profile)
+def renew-credentials [file: string, aws_profile: string, current: datetime, helper_timeout: duration]: nothing -> record {
+    let fetched = (helper-credentials $aws_profile $helper_timeout)
     let new = ($fetched.creds.Expiration | into datetime)
     if $new <= (date now) { error make {msg: "the helper returned credentials that are already expired"} }
     # Same (or older) credentials: the helper has nothing newer yet.
@@ -143,13 +164,24 @@ def renew-credentials [file: string, aws_profile: string, current: datetime]: no
 }
 
 # The loop. Returns why it stopped.
+#
+# It stops when the agent ended, when the credentials file is unreadable, or when the
+# credentials are past expiry + grace AND `attempts` renewals made since they expired
+# have failed (an error, or the helper returning credentials that are already expired).
+# An expiry in the past is a reason to try, not to stop: after a sleep of the machine
+# the first tick finds the credentials expired and renews at once. Failures before the
+# expiry never stop it; they are retried with the backoff until the expiry.
 def supervise-loop [
     dir: string, pid: int, aws_profile: string
     lead: duration, step: duration, poll: duration, backoff: duration, attempts: int, grace: duration
+    helper_timeout: duration
 ]: nothing -> string {
     let file = ($dir | path join "credentials.json")
     mut errors = 0
+    mut late = 0
+    mut last_msg = ""
     mut stale_logged = false
+    mut expired_logged = false
     loop {
         if not (pid-alive $pid) { return "agent ended" }
         let expiry = (try { open $file | get Expiration | into datetime } catch { null })
@@ -160,13 +192,24 @@ def supervise-loop [
             sleep ([($due - $now) $step] | math min)
             continue
         }
-        if $now > ($expiry + $grace) { return "credentials expired and no newer ones could be obtained" }
+        let expired = ($now > $expiry)
+        if $expired and not $expired_logged {
+            let ago = ((($now - $expiry) / 1sec | math floor) * 1sec)
+            log-line $dir $"credentials expired ($ago) ago \(machine asleep?\), renewing now"
+            $expired_logged = true
+        }
 
-        let r = (try { renew-credentials $file $aws_profile $expiry } catch {|e| {status: "error", msg: $e.msg} })
+        let called = (date now)
+        let r = (try { renew-credentials $file $aws_profile $expiry $helper_timeout } catch {|e| {status: "error", msg: $e.msg} })
+        # A long call is worth a word in the log: the helper was waiting for something.
+        let took = ((date now) - $called)
+        let slow = (if $took > 1min { $", the helper took ((($took / 1sec | math floor) * 1sec))" } else { "" })
         if $r.status == "renewed" {
             $errors = 0
+            $late = 0
             $stale_logged = false
-            log-line $dir $"renewed, new credentials expire at (clock $r.expiry)"
+            $expired_logged = false
+            log-line $dir $"renewed, new credentials expire at (clock $r.expiry)($slow)"
             # Credentials that are due again at once (a short validity): do not spin.
             if not (nap $step $step $pid) { return "agent ended" }
         } else if $r.status == "unchanged" {
@@ -180,9 +223,15 @@ def supervise-loop [
             if not (nap $wait $step $pid) { return "agent ended" }
         } else {
             $errors += 1
-            log-line $dir $"renewal failed \(($errors)/($attempts)): ($r.msg)"
-            if $errors >= $attempts { return $"gave up after ($errors) failed renewals" }
-            if not (nap ($backoff * $errors) $step $pid) { return "agent ended" }
+            $last_msg = $r.msg
+            if $expired { $late += 1 }
+            let count = (if $expired { $"attempt ($late)/($attempts) since the expiry" } else { $"failure ($errors)" })
+            log-line $dir $"renewal failed \(($count)): ($r.msg)"
+            if $late >= $attempts and (date now) > ($expiry + $grace) {
+                return $"gave up after ($late) attempts since the expiry, credentials expired and no newer ones could be obtained. Last helper error: ($last_msg)"
+            }
+            # The wait grows with the failures up to `attempts` times the backoff: bounded.
+            if not (nap ($backoff * ([$errors $attempts] | math min)) $step $pid) { return "agent ended" }
         }
     }
     "unreachable"
@@ -230,11 +279,12 @@ def "main supervise" [
     --step: duration = 5sec       # how often the end of the agent is checked
     --poll: duration = 30sec      # wait when the helper returns the same credentials
     --backoff: duration = 15sec   # first wait after a failure, then 2x, 3x ...
-    --attempts: int = 6           # consecutive failures before giving up
-    --grace: duration = 2min      # keep trying this long after the expiry
+    --attempts: int = 6           # failed renewals after the expiry before giving up (also caps the backoff factor)
+    --grace: duration = 2min      # no giving up before this long after the expiry; the attempts must be exhausted too
+    --helper-timeout: duration = 10min  # kill a helper that has not answered (a sign-in nobody completes); 0sec: no limit
 ]: nothing -> nothing {
     log-line $dir $"supervisor started for agent ($pid)"
-    let reason = (supervise-loop $dir $pid $aws_profile $lead $step $poll $backoff $attempts $grace)
+    let reason = (supervise-loop $dir $pid $aws_profile $lead $step $poll $backoff $attempts $grace $helper_timeout)
     log-line $dir $"stopped: ($reason)"
     # Usable credentials do not outlive the supervisor, so the directory goes. The log
     # has no secret: when the supervisor gave up, it is kept (one file, replaced by
