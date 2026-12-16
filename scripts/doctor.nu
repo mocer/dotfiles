@@ -106,6 +106,11 @@ def main [--skip-activation] {
     let mcp_nu = ($nu.default-config-dir | path join "mcp.nu")
     if $node or $windows {
         $results = ($results | append (not-applicable "Nushell MCP server" $na_reason))
+        # An explicit nushell_mcp = true is ignored on Windows (no nono: an unsandboxed shell
+        # for the agent): say so, a setting that does nothing must not be silent.
+        if $windows and ($data | get -o nushell_mcp | default false) == true {
+            $results = ($results | append {ok: true, warn: true, label: "nushell_mcp = true in chezmoi.toml is ignored on Windows (no nono: the agent would get an unsandboxed shell): remove it with chezmoi edit-config", hint: ""})
+        }
     } else if ($mcp_nu | path exists) and ($nu.home-dir | path join ".local" "bin" "nono" | path exists) and ($nu.home-dir | path join ".local" "bin" "agent-run.nu" | path exists) {
         let mcp_check = (do { ^nu scripts/check-mcp.nu } | complete)
         $results = ($results | append (check ($mcp_check.exit_code == 0) "Nushell MCP server exposes only agent-safe commands" "just check-mcp"))

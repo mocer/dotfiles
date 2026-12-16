@@ -111,7 +111,7 @@ Profiles are separated with `/`; `'Profiles='` means none. Stored answers are ke
 later `chezmoi init`. To correct one, run `chezmoi init --source <clone> --prompt` (it asks
 again for every prompt without a flag) or edit `~/.config/chezmoi/chezmoi.toml`
 (`chezmoi edit-config`); there is no way to re-ask a single key. In a re-asked prompt the stored
-value is the default. Init refuses to drop `[data.bedrock]` when the new profiles have no
+value is the default, ARNs included; `--promptString '<prompt text>='` with an empty value clears one. Init refuses to drop `[data.bedrock]` when the new profiles have no
 `poste`: keep `poste`, or remove the table on purpose first.
 
 Machine-local overrides go under `[data]` in `~/.config/chezmoi/chezmoi.toml` (set them with
@@ -122,7 +122,7 @@ Machine-local overrides go under `[data]` in `~/.config/chezmoi/chezmoi.toml` (s
 cargo_jobs = 8               # default: Cargo's own choice
 sccache_cache_size = "20G"   # default: 50G
 ghr_root = "~/Repos"         # default: ~/Repos
-nushell_mcp = true           # default: false; Nushell MCP server for the agent in Zed (profile poste)
+nushell_mcp = false          # default: true on macOS and Linux, never on Windows; Nushell MCP server for the agent in Zed (profile poste)
 local_llm_port = 8080        # default: 8080; the only port the nono profile dev-local allows (mlxcel serve)
 locale = "en_US.UTF-8"       # default: empty, the system locale stays
 welcome_msg = "Hello"        # default: a neutral greeting
@@ -327,12 +327,14 @@ entry sets `MISE_DATA_DIR=~/.local/share/mise` too; without it every mise shim
 only. `just check-mcp` speaks JSON-RPC to the real server (through the launcher)
 and fails on anything else, including stderr output of an autoload file and a
 mise shim tool (`just --version`) that does not run inside the server; `just
-doctor` runs it. The MCP server is off by default;
-`nushell_mcp = true` (profile `poste`) adds `context_servers.nushell` to the
-Zed settings. On macOS and Linux `mcp.nu` refuses to start outside a nono sandbox
+doctor` runs it. The MCP server is on by default on macOS and Linux
+(`.chezmoitemplates/nushell-mcp`; `nushell_mcp = false` under `[data]` turns it off) and
+adds `context_servers.nushell` to the Zed settings (profile `poste`). It is never on on
+Windows: there is no nono, so the agent would get an unsandboxed shell. A
+`nushell_mcp = true` there is ignored and `just doctor` warns about it. On macOS and Linux `mcp.nu` refuses to start outside a nono sandbox
 (`NONO_CAP_FILE` set and the home directory not listable, the launcher's own
 test): it prints one line to stderr and exits 1, nothing on stdout. Windows has no
-nono and no guard. Claude's permission for `mcp__nushell__evaluate`: allowed
+nono and no guard, so the server is never configured there. Claude's permission for `mcp__nushell__evaluate`: allowed
 without a prompt on macOS (kernel boundary plus this guard), asked on Linux (the
 sandbox is not verified there yet) and on Windows (no sandbox).
 

@@ -81,7 +81,11 @@ args    = ["exec", "aqua:nushell/nushell", "--", "nu"]
 # ghr_root = "~/Repos"
 # locale = "en_US.UTF-8"
 # welcome_msg = "Hello"
-{{- range $k := list "cargo_jobs" "sccache_cache_size" "ghr_root" "locale" "welcome_msg" "nushell_mcp" "local_llm_port" }}
+{{- /* nushell_mcp: the default depends on the OS (on except Windows), see .chezmoitemplates/nushell-mcp */}}
+{{- if and (hasKey . "nushell_mcp") (ne .nushell_mcp (ne .chezmoi.os "windows")) }}
+nushell_mcp = {{ .nushell_mcp | toJson }}
+{{- end }}
+{{- range $k := list "cargo_jobs" "sccache_cache_size" "ghr_root" "locale" "welcome_msg" "local_llm_port" }}
 {{-   if and (hasKey $ $k) (or (not (hasKey $defaults $k)) (ne (get $ $k) (get $defaults $k))) }}
 {{ $k }} = {{ get $ $k | toJson }}
 {{-   end }}

@@ -8,11 +8,10 @@
   Profile "poste" enables: GitHub Enterprise Copilot, Claude Agent (ACP) and the
   native Bedrock provider. Bedrock blocks are rendered only when all ARNs exist.
 
-  With nushell_mcp (.chezmoidata.toml) the agent also gets a Nushell MCP server
-  (context_servers: stdio, command/args/env at the top level of the entry).
-  On macOS and Linux it starts through agent-run.nu (nono profile dev-tools: dev-base
-  with the network blocked), so it runs inside the kernel sandbox. Windows has no
-  nono: direct start.
+  With the Nushell MCP server on (templates/nushell-mcp: macOS and Linux by default,
+  never on Windows) the agent also gets it (context_servers: stdio, command/args/env
+  at the top level of the entry). It starts through agent-run.nu (nono profile
+  dev-tools: dev-base with the network blocked), so it runs inside the kernel sandbox.
 
   Which Claude entry on which OS (agent_servers):
   - macOS, Linux: only "Claude (nono)" (type "custom"): the Claude Code adapter
@@ -65,6 +64,8 @@
       "args": ["--no-config-file", {{ joinPath .chezmoi.homeDir ".local" "bin" "agent-run.nu" | toJson }}, "dev-frontier", {{ joinPath .chezmoi.homeDir ".local" "bin" "claude-agent-acp" | toJson }}],
       "env": {},
       "default_config_options": {
+{{- /* auto: Claude Code's classifier approves or blocks each action instead of asking. Only here: nono limits files and network. Never on Windows (no nono). */}}
+        "mode": "auto",
         "model": {{ $b.default_model | toJson }}
       },
     },
@@ -76,9 +77,8 @@
     "enterprise_uri": "https://posteitaliane.ghe.com",
   },
 {{- end }}
-{{- if and $poste .nushell_mcp }}
+{{- if and $poste (eq (includeTemplate "nushell-mcp" .) "true") }}
   // Nushell MCP server (stdio). mcp.nu keeps config.nu out: stdout is the channel.
-{{- if ne .chezmoi.os "windows" }}
   // `nu --mcp` loads the user and vendor autoload directories even with --config
   // (interactive commands, shell hooks), unlike `nu -c`. --config-home and
   // XDG_DATA_HOME point both at one empty directory (created by agent-run.nu), so
@@ -100,15 +100,6 @@
       "env": { "XDG_DATA_HOME": {{ $mcpHome | toJson }}, "MISE_DATA_DIR": {{ $miseHome | toJson }} },
     },
   },
-{{- else }}
-  "context_servers": {
-    "nushell": {
-      "command": {{ $nuPaths.nu | toJson }},
-      "args": ["--config", {{ $nuPaths.mcp | toJson }}, "--mcp"],
-      "env": {},
-    },
-  },
-{{- end }}
 {{- end }}
   "terminal": {
     "shell": {
