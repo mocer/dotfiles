@@ -3,4 +3,4 @@
 # Re-runs when tool versions or the script change:
 #   mise config  {{ template "mise-config-hash" . }}
 #   script       {{ include "scripts/refresh-links.nu" | sha256sum }}
-^$nu.current-exe {{ joinPath .chezmoi.sourceDir "scripts" "refresh-links.nu" | toJson }}
+^$nu.current-exe {{ joinPath .chezmoi.sourceDir "scripts" "refresh-links.nu" | toJson }}{{ if eq (includeTemplate "role" .) "node" }} "nu"{{ end }}

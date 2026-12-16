@@ -55,19 +55,60 @@ Set up by hand, never stored in this repository:
 - **The company Claude Code package** (profile `poste`): it installs the credential helper in `~/claude-code-with-bedrock/`. chezmoi manages the AWS and Claude settings that use it, not the helper itself.
 - **Git, KeePassXC and the applications** installed by the bootstrap scripts, and the Rust toolchain (rustup). On Windows the bootstrap installs the applications and `just upgrade` upgrades them.
 
-## Profiles
+## Roles and profiles
 
-Machine roles, chosen at `chezmoi init` and gated by `.chezmoiignore`. A
-machine with no profile gets the base configuration.
+**Role.** Every machine has one, chosen at `chezmoi init` and stored in
+`chezmoi.toml`. There is no default: a missing or invalid role stops `chezmoi init`,
+`apply`, `diff`, `managed` and `verify` with a message, before anything is written or any
+script runs. A machine initialised before roles existed runs `chezmoi init` once.
 
-| Profile  | Adds                                                                 |
+| Role     | Machine                                                              |
 | -------- | -------------------------------------------------------------------- |
-| `poste`  | work tools (`conf.d/poste.toml`: `kcli`, OpenShift `oc`), AWS config and Claude Code on Amazon Bedrock (Zed agent `Claude (nono)` on macOS and Linux, `claude-acp` on Windows), Bedrock and GitHub Enterprise Copilot in Zed, the encrypted `claude-code-with-bedrock` config, the agent instructions (`~/.claude/CLAUDE.md`), its permissions and its skills |
-| `mobile` | `conf.d/mobile.toml` (`cargo-ndk`, Java Temurin 21) and the Rust mobile targets (`rustup target add`) |
+| `client` | the developer's machine: macOS, Ubuntu desktop, Windows              |
+| `node`   | headless Debian (Linux only), reached over SSH; no agent, no GUI, no Rust or Python toolchain |
+
+A node gets the base configuration (Nushell, Helix, git configuration, prompt, history)
+and only the mise tools listed in `dot_config/mise/conf.d/node.toml`: Nushell, Helix,
+`just`, `jj`, `rg`, `fd`, `bat`, `bottom`, `sd`, `jaq`, `xh`, `rage`, `starship`, `atuin`,
+`zoxide`, `carapace`. It gets none of the agent stack (launcher, `agent-creds.nu`,
+`agent-guard`, nono profiles, the Nushell MCP files), Zed, Alacritty (and its themes), mpv,
+the `.profile` and `.zprofile` files, or the Cargo configuration. `just doctor` reports
+the checks that do not apply as `n/a`.
+
+All checks of role and profiles are in one template, `.chezmoitemplates/validate`. The
+prompt flags and an answer already stored in `chezmoi.toml` are not checked against the
+prompt's choice list, so the template is what rejects them.
+
+**Profiles.** The profiles a role accepts; a machine with no profile gets the base
+configuration.
+
+| Profile  | Role     | Adds                                                        |
+| -------- | -------- | ----------------------------------------------------------- |
+| `poste`  | client   | work tools (`conf.d/poste.toml`: `kcli`, OpenShift `oc`), AWS config and Claude Code on Amazon Bedrock (Zed agent `Claude (nono)` on macOS and Linux, `claude-acp` on Windows), Bedrock and GitHub Enterprise Copilot in Zed, the encrypted `claude-code-with-bedrock` config, the agent instructions (`~/.claude/CLAUDE.md`), its permissions and its skills |
+| `mobile` | client   | `conf.d/mobile.toml` (`cargo-ndk`, Java Temurin 21) and the Rust mobile targets (`rustup target add`) |
+| `syncthing` | node  | choice only for now; its content comes in a later commit    |
+| `llm-node`  | node  | choice only for now; its content comes in a later commit    |
 
 The Bedrock files (`~/.claude/settings.json`, the Zed Bedrock blocks) render
 only when all three ARNs are set. The agent instructions and skills need only
 the profile.
+
+**Prompts and non-interactive init.** `chezmoi init` asks `Role`, then `Profiles` (the
+choices depend on the role), then, for `poste`, the three ARNs. The `--prompt*` flags
+are keyed by the prompt text, not by the data key (`--promptChoice role=...` does nothing):
+
+```sh
+chezmoi init --source <clone> --promptChoice Role=client --promptMultichoice 'Profiles=poste/mobile' \
+  --promptString 'Opus inference profile ARN (empty to skip)=<arn>' \
+  --promptString 'Sonnet inference profile ARN (empty to skip)=<arn>' \
+  --promptString 'Haiku inference profile ARN (empty to skip)=<arn>'
+chezmoi init --source <clone> --promptChoice Role=node --promptMultichoice 'Profiles=syncthing/llm-node'
+```
+
+Profiles are separated with `/`; `'Profiles='` means none. Stored answers are kept by every
+later `chezmoi init`. To correct one, run `chezmoi init --source <clone> --prompt` (it asks
+again for every prompt without a flag) or edit `~/.config/chezmoi/chezmoi.toml`
+(`chezmoi edit-config`); there is no way to re-ask a single key.
 
 Machine-local overrides go under `[data]` in `~/.config/chezmoi/chezmoi.toml`:
 

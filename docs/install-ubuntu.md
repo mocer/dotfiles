@@ -92,7 +92,8 @@ chezmoi renders `.chezmoi.toml.tmpl` into `~/.config/chezmoi/chezmoi.toml` and a
 
 | Prompt | Answer |
 | ------ | ------ |
-| Profiles for this machine | `poste`, `mobile`, both, or none. A machine with no profile gets the base configuration. |
+| Role | `client`. (`node` is for a headless Debian machine and has no install guide yet.) There is no default: an empty or other answer stops `chezmoi init`. |
+| Profiles | `poste`, `mobile`, both, or none. A machine with no profile gets the base configuration. |
 | Opus inference profile ARN (empty to skip) | `poste` only. Paste it from the KeePassXC entry notes. |
 | Sonnet inference profile ARN (empty to skip) | `poste` only. Same entry. |
 | Haiku inference profile ARN (empty to skip) | `poste` only. Same entry. |

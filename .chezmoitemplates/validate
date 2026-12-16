@@ -1,0 +1,46 @@
+{{- /*
+  The only place that validates a machine's answers. Called from .chezmoi.toml.tmpl
+  (at init, with the values just answered) and, through the "role" template, from the
+  first lines of .chezmoiignore (at every apply, diff, managed and verify: a failure
+  there stops chezmoi before it writes anything or runs any script).
+
+  Argument: a dict with
+    role      string, "" when unset
+    profiles  list of strings (may be empty)
+    os        .chezmoi.os
+  Prints nothing; every violation is a `fail` with the message the user sees.
+
+  Why a fail and not the prompt's own choice list: the --promptChoice and
+  --promptMultichoice flags and an already stored answer are not checked against it.
+
+  Extending: add a section below, in this order (cheapest and most basic first). Keep
+  one message per rule.
+*/ -}}
+{{- $role := .role | default "" -}}
+{{- $profiles := .profiles | default list -}}
+{{- $clientProfiles := list "poste" "mobile" -}}
+{{- $nodeProfiles := list "syncthing" "llm-node" -}}
+
+{{- /* Role */ -}}
+{{- if not $role -}}
+{{-   fail "role is not set: run chezmoi init (choose client or node)" -}}
+{{- end -}}
+{{- if not (has $role (list "client" "node")) -}}
+{{-   fail (printf "role %q is invalid: use client or node" $role) -}}
+{{- end -}}
+{{- if and (eq $role "node") (ne .os "linux") -}}
+{{-   fail "role node is supported on Linux only" -}}
+{{- end -}}
+
+{{- /* Profiles, by role */ -}}
+{{- range $profiles -}}
+{{-   if not (or (has . $clientProfiles) (has . $nodeProfiles)) -}}
+{{-     fail (printf "profile %q is unknown: use poste or mobile (client), syncthing or llm-node (node)" .) -}}
+{{-   end -}}
+{{-   if and (eq $role "node") (has . $clientProfiles) -}}
+{{-     fail "profiles poste and mobile are for clients; a node uses syncthing and llm-node" -}}
+{{-   end -}}
+{{-   if and (eq $role "client") (has . $nodeProfiles) -}}
+{{-     fail "profiles syncthing and llm-node are for nodes" -}}
+{{-   end -}}
+{{- end -}}

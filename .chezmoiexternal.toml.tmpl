@@ -1,4 +1,6 @@
 {{- $dir := ternary "AppData/Roaming/alacritty/themes" ".config/alacritty/themes" (eq .chezmoi.os "windows") }}
+{{- $role := includeTemplate "role" . }}
+{{ if ne $role "node" -}}
 # Alacritty color schemes, cloned with Git and refreshed weekly.
 [{{ $dir | quote }}]
 type = "git-repo"
@@ -7,7 +9,7 @@ refreshPeriod = "168h"
 
 [{{ $dir | quote }}.pull]
 args = ["--ff-only"]
-
+{{ end }}
 {{ if has "poste" .profiles -}}
 # Nushell skill of the agent (nushell/nu_scripts, directory skills/nushell).
 # Pinned to a commit on purpose: a skill is instructions the agent follows, so

@@ -7,6 +7,7 @@
 const LINKED_TOOLS = ["nu" "deno" "sccache"]
 # Started by agent-run.nu (Zed entry "Claude (nono)"), which starts nono through its
 # link; not installed on Windows.
+const NODE_LINKED_TOOLS = ["nu"]
 const UNIX_LINKED_TOOLS = ["claude-agent-acp" "nono"]
 const NONO_TOOL = "github:nolabs-ai/nono"
 const VENDOR_FILES = ["10-starship.nu" "20-zoxide.nu" "30-atuin.nu" "40-carapace.nu" "90-mise.nu"]
@@ -18,7 +19,16 @@ use agent-guard-source.nu [source-hash stamp-path]
 def main [--skip-activation] {
     mut results = []
 
-    for cmd in ["mise" "chezmoi" "rustup" "uv" "just" "nu"] {
+    # The role decides what applies: a headless node has no Rust, Python or agent stack.
+    # No role (a machine initialised before roles existed) is a failure, not a guess.
+    let role = (machine-role)
+    $results = ($results | append (check ($role != null) $"role is set \(($role | default 'unset')\)" "chezmoi init"))
+    let node = ($role == "node")
+    let windows = ($nu.os-info.name == "windows")
+    let na_reason = if $node { "headless node" } else { "Windows" }
+
+    let commands = if $node { ["mise" "chezmoi" "just" "nu"] } else { ["mise" "chezmoi" "rustup" "uv" "just" "nu"] }
+    for cmd in $commands {
         $results = ($results | append (check (which $cmd | is-not-empty) $"($cmd) on PATH"))
     }
 
@@ -40,7 +50,7 @@ def main [--skip-activation] {
     $results = ($results | append (check ($missing | is-empty) "no mise tool missing" "mise install"))
 
     let bin_dir = ($nu.home-dir | path join ".local" "bin")
-    let linked = if $nu.os-info.name == "windows" { $LINKED_TOOLS } else { $LINKED_TOOLS | append $UNIX_LINKED_TOOLS }
+    let linked = if $node { $NODE_LINKED_TOOLS } else if $windows { $LINKED_TOOLS } else { $LINKED_TOOLS | append $UNIX_LINKED_TOOLS }
     for tool in $linked {
         $results = ($results | append (check-link $tool $bin_dir))
     }
@@ -51,8 +61,12 @@ def main [--skip-activation] {
     }
 
     # `~/.cargo/bin/rust-analyzer` is a rustup proxy that exists even without the component.
-    let analyzer = (do { ^rust-analyzer --version } | complete)
-    $results = ($results | append (check ($analyzer.exit_code == 0) "rust-analyzer runs" "rustup component add rust-analyzer"))
+    if $node {
+        $results = ($results | append (not-applicable "rust-analyzer" $na_reason))
+    } else {
+        let analyzer = (do { ^rust-analyzer --version } | complete)
+        $results = ($results | append (check ($analyzer.exit_code == 0) "rust-analyzer runs" "rustup component add rust-analyzer"))
+    }
 
     let running = (version | get version)
     let pinned = (open ($nu.home-dir | path join ".config" "mise" "config.toml") | get tools | get $NU_TOOL)
@@ -65,7 +79,9 @@ def main [--skip-activation] {
     # Agent sandbox (nono): a warning, not a failure, until it is the default way to run agents.
     # dev-frontier exists only with profile poste, which is also what ~/.claude/CLAUDE.md marks.
     let claude = ($nu.home-dir | path join ".claude")
-    if $nu.os-info.name != "windows" {
+    if $node or $windows {
+        $results = ($results | append (not-applicable "agent stack (nono, launcher, agent-guard, nono profiles)" $na_reason))
+    } else {
         let poste = ($claude | path join "CLAUDE.md" | path exists)
         let profiles = ($nu.home-dir | path join ".config" "nono" "profiles")
         let wanted = (if $poste { ["dev-base" "dev-tools" "dev-local" "dev-frontier"] } else { ["dev-base" "dev-tools" "dev-local"] })
@@ -86,13 +102,17 @@ def main [--skip-activation] {
     # the interactive autoload unless isolated). Only when the guarded mcp.nu, the
     # launcher and nono are all deployed; the check starts the real server.
     let mcp_nu = ($nu.default-config-dir | path join "mcp.nu")
-    if $nu.os-info.name != "windows" and ($mcp_nu | path exists) and ($nu.home-dir | path join ".local" "bin" "nono" | path exists) and ($nu.home-dir | path join ".local" "bin" "agent-run.nu" | path exists) {
+    if $node or $windows {
+        $results = ($results | append (not-applicable "Nushell MCP server" $na_reason))
+    } else if ($mcp_nu | path exists) and ($nu.home-dir | path join ".local" "bin" "nono" | path exists) and ($nu.home-dir | path join ".local" "bin" "agent-run.nu" | path exists) {
         let mcp_check = (do { ^nu scripts/check-mcp.nu } | complete)
         $results = ($results | append (check ($mcp_check.exit_code == 0) "Nushell MCP server exposes only agent-safe commands" "just check-mcp"))
     }
 
     # Agent toolkit: only machines of profile poste have ~/.claude/CLAUDE.md.
-    if ($claude | path join "CLAUDE.md" | path exists) {
+    if $node {
+        $results = ($results | append (not-applicable "agent toolkit (~/.claude)" $na_reason))
+    } else if ($claude | path join "CLAUDE.md" | path exists) {
         let skills = ($claude | path join "skills")
         let deprecations = ($skills | path join "nushell-local" "deprecations.md")
         $results = ($results | append (check ($skills | path join "nushell" "SKILL.md" | path exists) "agent skill nushell" "chezmoi apply"))
@@ -108,7 +128,9 @@ def main [--skip-activation] {
     }
 
     for r in $results {
-        if ($r.warn? | default false) {
+        if ($r.na? | default false) {
+            print $"n/a   ($r.label)"
+        } else if ($r.warn? | default false) {
             print $"warn  ($r.label)"
         } else if $r.ok {
             print $"ok    ($r.label)"
@@ -124,6 +146,19 @@ def main [--skip-activation] {
         exit 1
     }
     print "\nAll checks passed."
+}
+
+# The role in the chezmoi data ("client" or "node"), or null when it is not set. Asks
+# chezmoi, so a custom --config is honoured.
+def machine-role []: nothing -> any {
+    let data = (do { ^chezmoi data --format json } | complete)
+    if $data.exit_code != 0 { return null }
+    try { $data.stdout | from json | get -o role | default null } catch { null }
+}
+
+# A check that does not apply on this kind of machine: reported, never missing.
+def not-applicable [what: string, why: string]: nothing -> record {
+    {ok: true, na: true, label: $"($what): not applicable on ($why)", hint: ""}
 }
 
 def check [ok: bool, label: string, hint: string = ""]: nothing -> record {

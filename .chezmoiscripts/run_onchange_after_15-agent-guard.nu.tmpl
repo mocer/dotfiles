@@ -1,4 +1,4 @@
-{{ if ne .chezmoi.os "windows" -}}
+{{ if and (ne .chezmoi.os "windows") (ne (includeTemplate "role" .) "node") -}}
 {{ template "nu-shebang" . }}
 # Build tools/agent-guard and install ~/.local/bin/agent-guard (macOS, Linux).
 # After 10-refresh-links: the Cargo configuration points rustc-wrapper to the

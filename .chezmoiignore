@@ -1,3 +1,9 @@
+{{- /*
+  First: validate role and profiles (.chezmoitemplates/validate). A failure here stops
+  every chezmoi command that reads the source (apply, diff, managed, verify) before it
+  writes a file or runs a script. $role is "client" or "node".
+*/ -}}
+{{- $role := includeTemplate "role" . -}}
 # Chezmoi profiles management
 #
 #
@@ -21,6 +27,28 @@ claude-code-with-bedrock
 {{ end -}}
 {{ if not (has "mobile" .profiles) -}}
 .config/mise/conf.d/mobile.toml
+{{ end -}}
+
+{{ if eq $role "node" -}}
+# Headless node: no agent stack, no GUI applications, no Rust or Python toolchain.
+# The tools of a node are the whitelist in .config/mise/conf.d/node.toml.
+.local/bin/agent-run.nu
+.local/bin/agent-creds.nu
+.config/nono
+.config/zed
+.config/alacritty
+.config/mpv
+.config/nushell/mcp.nu
+.config/nushell/modules
+.cargo
+.profile
+.zprofile
+.config/mise/conf.d/agent.toml
+.config/mise/conf.d/editor.toml
+.config/mise/conf.d/python.toml
+.config/mise/conf.d/rust.toml
+{{ else -}}
+.config/mise/conf.d/node.toml
 {{ end -}}
 
 # Per-OS configuration locations (one shared template, one target per OS)

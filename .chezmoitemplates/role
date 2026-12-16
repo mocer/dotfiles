@@ -1,0 +1,11 @@
+{{- /*
+  The role of this machine ("client" or "node"), validated.
+  Usage: {{ $role := includeTemplate "role" . }}
+  Every template that depends on the role uses this one: when the role is missing (a
+  machine initialised before roles existed) or invalid, the user gets the message of
+  the validation template instead of chezmoi's "map has no entry for key".
+  Runs the whole validation, so it is also the first line of .chezmoiignore.
+*/ -}}
+{{- /* includeTemplate, not template: the template action is not defined in every context (externals, config) */ -}}
+{{- $_ := includeTemplate "validate" (dict "role" (get . "role") "profiles" (.profiles | default list) "os" .chezmoi.os) -}}
+{{- get . "role" -}}

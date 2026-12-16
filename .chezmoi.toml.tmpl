@@ -3,10 +3,21 @@
 
   Shared values live in .chezmoidata/ and are merged at runtime.
   Values below are asked once and preserved on every `chezmoi init`.
-  To add a new profile, extend $choices.
+  To add a profile, extend $choices below and the lists in .chezmoitemplates/validate.
 */ -}}
-{{- $choices  := list "poste" "mobile" -}}
-{{- $profiles := promptMultichoiceOnce . "profiles" "Profiles for this machine" $choices -}}
+{{- /*
+  Prompt texts are the keys of the non-interactive flags (--promptChoice Role=...,
+  --promptMultichoice Profiles=...): keep them short and stable.
+  No default for the role: a missing or invalid answer stops init (templates/validate).
+*/ -}}
+{{- $role     := promptChoiceOnce . "role" "Role" (list "client" "node") -}}
+{{- /* includeTemplate, not template: the config template cannot use the template action */ -}}
+{{- $_ := includeTemplate "validate" (dict "role" $role "profiles" (list) "os" .chezmoi.os) -}}
+{{- $choices  := ternary (list "syncthing" "llm-node") (list "poste" "mobile") (eq $role "node") -}}
+{{- $profiles := promptMultichoiceOnce . "profiles" "Profiles" $choices -}}
+{{- /* --promptMultichoice 'Profiles=' (no profile) gives one empty name: drop it */ -}}
+{{- $profiles = without $profiles "" -}}
+{{- $_ = includeTemplate "validate" (dict "role" $role "profiles" $profiles "os" .chezmoi.os) -}}
 {{- $poste    := has "poste" $profiles -}}
 {{- $hwdec    := dict "darwin" "videotoolbox" "linux" "vaapi" "windows" "d3d11va" -}}
 sourceDir  = {{ .chezmoi.sourceDir | quote }}
@@ -42,6 +53,7 @@ args    = ["exec", "aqua:nushell/nushell", "--", "nu"]
 # cargo_jobs = 8
 # sccache_cache_size = "20G"
 # ghr_root = "~/Repos"
+role     = {{ $role | quote }}
 profiles = [{{ range $i, $p := $profiles }}{{ if $i }}, {{ end }}{{ $p | quote }}{{ end }}]
 
 [data.mpv]

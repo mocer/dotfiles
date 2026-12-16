@@ -7,8 +7,12 @@
 */ -}}
 {{- $mise := joinPath .chezmoi.sourceDir "dot_config" "mise" | replace "\\" "/" -}}
 {{- $files := concat (glob (printf "%s/config.toml*" $mise)) (glob (printf "%s/conf.d/*.toml*" $mise)) | sortAlpha -}}
+{{- /* conf.d/node.toml is rendered on nodes only: it counts only there. */ -}}
+{{- $node := eq (includeTemplate "role" .) "node" -}}
 {{- $all := "" -}}
 {{- range $files -}}
-{{-   $all = print $all (include . | sha256sum) -}}
+{{-   if or $node (not (hasSuffix "/node.toml" .)) -}}
+{{-     $all = print $all (include . | sha256sum) -}}
+{{-   end -}}
 {{- end -}}
 {{- $all | sha256sum -}}
