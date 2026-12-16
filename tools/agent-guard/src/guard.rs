@@ -17,12 +17,14 @@ use std::time::{Duration, Instant};
 const CHECK_EVERY: Duration = Duration::from_millis(200);
 /// How often the helper's exit is looked at: a short helper must not wait for a check.
 const POLL: Duration = Duration::from_millis(10);
-const USAGE: &str = "usage: agent-guard [--timeout-ms N] [--grace-ms N] [--watch-pid PID] -- <cmd> [args...]\n       agent-guard --background [--stdout FILE] [--stderr FILE] -- <cmd> [args...]\n       agent-guard --version";
+const USAGE: &str = "usage: agent-guard [--timeout-ms N] [--grace-ms N] [--watch-pid PID] [--parent-pid PID] -- <cmd> [args...]\n       agent-guard --background [--stdout FILE] [--stderr FILE] -- <cmd> [args...]\n       agent-guard --version";
 
 struct Options {
     timeout: Option<Duration>,
     grace: Duration,
     watch_pid: Option<Pid>,
+    /// `--parent-pid`: the pid the caller expects as parent (see `run`).
+    parent_pid: Option<Pid>,
     /// `--background`: start the command and return at once (see `run_background`).
     background: bool,
     stdout: Option<PathBuf>,
@@ -39,6 +41,7 @@ fn parse(args: &[String]) -> Result<Parsed, String> {
     let mut timeout = None;
     let mut grace = None;
     let mut watch_pid = None;
+    let mut parent_pid = None;
     let mut background = false;
     let mut stdout = None;
     let mut stderr = None;
@@ -55,15 +58,8 @@ fn parse(args: &[String]) -> Result<Parsed, String> {
                 timeout = (ms > 0).then(|| Duration::from_millis(ms));
             }
             "--grace-ms" => grace = Some(Duration::from_millis(number(iter.next(), "--grace-ms")?)),
-            "--watch-pid" => {
-                let pid = number(iter.next(), "--watch-pid")?;
-                let pid = i32::try_from(pid)
-                    .ok()
-                    .filter(|p| *p > 0)
-                    .and_then(Pid::from_raw)
-                    .ok_or("--watch-pid: not a pid")?;
-                watch_pid = Some(pid);
-            }
+            "--watch-pid" => watch_pid = Some(pid_arg(iter.next(), "--watch-pid")?),
+            "--parent-pid" => parent_pid = Some(pid_arg(iter.next(), "--parent-pid")?),
             "--" => {
                 command = Some(iter.cloned().collect::<Vec<_>>());
                 break;
@@ -71,8 +67,10 @@ fn parse(args: &[String]) -> Result<Parsed, String> {
             other => return Err(format!("unknown argument {other}")),
         }
     }
-    if background && (timeout.is_some() || grace.is_some() || watch_pid.is_some()) {
-        return Err("--background takes no timeout, grace or watch-pid".to_string());
+    if background
+        && (timeout.is_some() || grace.is_some() || watch_pid.is_some() || parent_pid.is_some())
+    {
+        return Err("--background takes no timeout, grace, watch-pid or parent-pid".to_string());
     }
     if !background && (stdout.is_some() || stderr.is_some()) {
         return Err("--stdout and --stderr need --background".to_string());
@@ -82,6 +80,7 @@ fn parse(args: &[String]) -> Result<Parsed, String> {
             timeout,
             grace: grace.unwrap_or(Duration::from_millis(5000)),
             watch_pid,
+            parent_pid,
             background,
             stdout,
             stderr,
@@ -95,6 +94,14 @@ fn path(value: Option<&String>, flag: &str) -> Result<PathBuf, String> {
     value
         .map(PathBuf::from)
         .ok_or_else(|| format!("{flag} needs a file"))
+}
+
+fn pid_arg(value: Option<&String>, flag: &str) -> Result<Pid, String> {
+    i32::try_from(number(value, flag)?)
+        .ok()
+        .filter(|p| *p > 0)
+        .and_then(Pid::from_raw)
+        .ok_or_else(|| format!("{flag}: not a pid"))
 }
 
 fn number(value: Option<&String>, flag: &str) -> Result<u64, String> {
@@ -186,10 +193,12 @@ fn signal_name(signal: usize) -> &'static str {
 /// `--background`: start the command detached and return at once, printing its pid.
 /// No input (/dev/null), output appended to the given files or sent to /dev/null.
 /// Unlike the normal mode the command stays in the caller's process group, on
-/// purpose: the supervisor started this way must die with the agent when Zed ends
-/// the agent with a SIGKILL to its group. Only the guard that runs the credential
-/// helper leaves the group (see `leave_process_group`). Nothing else is done here:
-/// no limits, no group, no signal handling.
+/// purpose: a signal sent to that group (the SIGKILL Zed sends to an agent's group)
+/// then reaches the supervisor started this way too. That is all the group does: if
+/// the launcher ends normally or becomes nono through `exec`, the supervisor keeps
+/// running and stops by itself when the agent's pid is gone. Only the guard that
+/// runs the credential helper leaves the group (see `leave_process_group`). Nothing
+/// else is done here: no limits, no group, no signal handling.
 fn run_background(options: &Options) -> i32 {
     let open = |file: &Option<PathBuf>| -> Result<Stdio, String> {
         match file {
@@ -213,7 +222,9 @@ fn run_background(options: &Options) -> i32 {
         .stderr(stderr)
         .spawn()
     {
-        // The Child is dropped, not waited for and not killed: init adopts it.
+        // The Child is dropped, not waited for and not killed. When the guard exits the
+        // nearest subreaper adopts it (`systemd --user` on an Ubuntu desktop), else
+        // pid 1 (launchd on macOS); whoever adopts it also reaps it when it ends.
         Ok(child) => {
             println!("{}", child.id());
             0
@@ -243,9 +254,18 @@ pub fn run() -> i32 {
         return run_background(&options);
     }
     leave_process_group();
-    // Already orphaned (init is the parent): the supervisor is gone, nobody wants a helper.
+    // Already orphaned: the supervisor is gone, nobody wants a helper. Without
+    // --parent-pid only pid 1 (or no parent) is recognised. On Linux an orphan goes to
+    // the nearest subreaper (`systemd --user` under a desktop session), not to pid 1,
+    // and a reparented guard looks like one started by that subreaper: only the caller
+    // knows who the parent should be. Whatever the parent is at startup, any later
+    // change counts as its death (the loop below compares with this value, not with 1).
     let parent = getppid();
-    if parent.is_none_or(|pid| pid.as_raw_nonzero().get() == 1) {
+    let orphaned = match options.parent_pid {
+        Some(expected) => parent != Some(expected),
+        None => parent.is_none_or(|pid| pid.as_raw_nonzero().get() == 1),
+    };
+    if orphaned {
         return decided(126, "parent process ended");
     }
     if let Some(pid) = options.watch_pid

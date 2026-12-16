@@ -316,9 +316,10 @@ def --env load-aws-credentials [aws_profile: string]: nothing -> nothing {
 # Start `agent-creds.nu supervise` detached: no stdin, stdout and stderr appended to
 # <dir>/supervisor.log. Process control goes through agent-guard, never through a
 # shell (bash, dash and zsh differ without a tty). It stays in OUR process group on
-# purpose: Zed ends an agent with a SIGKILL to its group, and the supervisor must die
-# with it (only the guard that runs the credential helper leaves the group, so that it
-# can stop the helper).
+# purpose: a SIGKILL to the group (what Zed sends to an agent) then reaches it too.
+# That is all the group does: if we end normally or become nono through exec, the
+# supervisor keeps running and stops by itself when the agent's pid is gone. (Only the
+# guard that runs the credential helper leaves the group, so that it can stop the helper.)
 # Fallback, the only shell left in production: without ~/.local/bin/agent-guard (not
 # built yet) the supervisor still has to start, so it goes through `sh -c '... &'` as
 # before the guard existed, and the log says so. `chezmoi apply` or `just agent-guard`

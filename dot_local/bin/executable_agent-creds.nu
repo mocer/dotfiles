@@ -92,6 +92,9 @@ def helper-credentials [aws_profile: string, timeout: duration = 0sec, watch_pid
             ...(if $timeout > 0sec { ["--timeout-ms" ($timeout / 1ms | math ceil | into int | into string)] } else { [] })
             "--grace-ms" "5000"
             ...(if $watch_pid > 0 { ["--watch-pid" ($watch_pid | into string)] } else { [] })
+            # We are the parent: a guard adopted by a subreaper (systemd --user on an
+            # Ubuntu desktop) because we are already gone must not start the helper.
+            "--parent-pid" ($nu.pid | into string)
         ]
         do { ^$guard ...$limits -- ...$words } | complete
     } else {

@@ -116,7 +116,7 @@ Maintenance recipes (run from the source directory, through Nushell):
 | `just upgrade-nu <ver>`   | move Nushell to `<ver>`; restores the old version if a check fails |
 | `just agent-clean [--caches] [--apply]` | list, or with `--apply` remove, the temporary files nono left in `~/.cache/agent-tmp` and `~/.cache/nono-run`; `--caches` adds the agent caches (`sccache-agent`, `cargo-target-agent`, `cargo-home-agent`) and stops the agent sccache server first (dry run by default; refuses while nono runs) (macOS, Linux) |
 | `just test-nono-tmp`      | check what nono leaves behind after each way a run can end (exit, SIGTERM, SIGKILL, process group); run outside the sandbox, with `--via launcher` for the launcher's layout, and again after a nono upgrade (macOS, Linux) |
-| `just test-agent`         | regression tests of the agent launcher environment (sccache) and of `agent-audit` (reviewed baseline); temporary directories only (macOS, Linux) |
+| `just test-agent`         | regression tests of the agent launcher environment (sccache) and of `agent-audit` (reviewed baseline); temporary directories only; `just test-agent --only '<regex>'` runs the cases whose name matches (macOS, Linux) |
 | `just nu-lint [paths...]` | write a Markdown report of `nu --ide-check` diagnostics (scripts and rendered config, or the given files and directories); exit 1 on any error |
 
 Nushell is held at the version pinned in `config.toml`: `just upgrade` never
@@ -518,13 +518,18 @@ launcher therefore passes a file instead of variables:
 - `agent-creds.nu supervise` runs in the background (own stdio: ACP stays clean). The
   launcher starts it with `agent-guard --background --stdout <log> --stderr <log> -- ...`:
   the guard spawns the supervisor with no stdin, prints its pid and returns at once. The
-  supervisor stays in the launcher's process group on purpose, so that Zed's SIGKILL to the
-  agent's group takes it too; only the guard that runs the credential helper leaves the
-  group. **Rule: process control goes through Nushell and `agent-guard`, never through a
+  supervisor stays in the launcher's process group on purpose, so that a SIGKILL to the
+  agent's group (what Zed sends) reaches it too; that is all the group does: if the
+  launcher ends normally or becomes nono through `exec`, the supervisor keeps running
+  and stops by itself when the agent's pid is gone. When the guard exits, the supervisor
+  is adopted by the nearest subreaper (`systemd --user` on an Ubuntu desktop), else by
+  pid 1 (launchd on macOS), which also reaps it. Only the guard that runs the credential
+  helper leaves the group.
+  **Rule: process control goes through Nushell and `agent-guard`, never through a
   shell** (creating groups, signalling groups, waiting for children, detaching a process):
-  bash, dash and zsh differ without a tty, and `/bin/sh` is dash on Debian. A shell is
-  allowed only in tests, as a fake program (a helper, an agent), with POSIX syntax;
-  `just test-agent` checks it. The one shell left in production is a fallback in
+  bash, dash and zsh differ without a tty, and `/bin/sh` is dash on Debian and Ubuntu.
+  A shell is allowed only in tests, as a fake program (a helper, an agent), with POSIX
+  syntax; `just test-agent` checks it. The one shell left in production is a fallback in
   `agent-run.nu`: without `~/.local/bin/agent-guard` the supervisor is still started
   through `sh -c '... &'`, as before the guard, and `supervisor.log` says "agent-guard
   missing" (`just doctor` warns; `chezmoi apply` or `just agent-guard` builds the guard).
@@ -554,7 +559,11 @@ launcher therefore passes a file instead of variables:
   SIGKILL to the agent's group, which holds the supervisor too: a guard left in it
   would die with the supervisor and the helper, which is in a group of its own, would
   wait for a sign-in forever. Alone in its group, the guard survives, sees its parent
-  gone and stops the helper's group. Limits: a SIGKILL sent to the guard itself
+  gone and stops the helper's group. `agent-creds.nu` passes `--parent-pid` with its own
+  pid: on Linux an orphaned guard is adopted by the nearest subreaper, not by pid 1, and
+  looks like one legitimately started by it, so a guard whose parent at startup is not
+  that pid exits 126 without starting the helper (without the option only a parent of
+  pid 1 counts as gone). Limits: a SIGKILL sent to the guard itself
   leaves the helper running (nothing can react to it); a descendant of the helper
   that calls `setsid` (a browser opened for the sign-in) leaves the group and is not
   stopped.

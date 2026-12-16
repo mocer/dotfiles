@@ -299,6 +299,8 @@ fn bad_usage_gives_2_and_a_usage_line() {
         vec!["--bogus", "--", "true"],
         vec!["true"],
         vec!["--timeout-ms", "x", "--", "true"],
+        vec!["--parent-pid", "x", "--", "true"],
+        vec!["--parent-pid", "0", "--", "true"],
         vec!["--"],
     ] {
         let output = guard(&args).output().unwrap();
@@ -346,6 +348,33 @@ fn a_sigkill_to_the_callers_process_group_still_stops_the_helper() {
     parent.wait().unwrap();
     assert_gone(sleeper, "the helper's descendant");
     assert_gone(guard, "the guard");
+}
+
+#[test]
+fn the_expected_parent_pid_lets_the_helper_run_and_a_wrong_one_does_not() {
+    let me = std::process::id().to_string();
+    let output = guard(&["--parent-pid", &me, "--", "sh", "-c", "exit 7"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(7));
+    let dir = scratch("parent-pid");
+    let marker = dir.join("started");
+    let wrong = (std::process::id() + 1).to_string();
+    let output = guard(&[
+        "--parent-pid",
+        &wrong,
+        "--",
+        "touch",
+        marker.to_str().unwrap(),
+    ])
+    .output()
+    .unwrap();
+    assert_eq!(output.status.code(), Some(126));
+    assert_eq!(
+        stderr_lines(&output).last().map(String::as_str),
+        Some("agent-guard: parent process ended")
+    );
+    assert!(!marker.exists(), "the helper started");
 }
 
 /// The parent is already gone when the guard starts: the helper must not start.
@@ -451,6 +480,7 @@ fn background_failures_and_misuse() {
     for args in [
         vec!["--background", "--timeout-ms", "10", "--", "true"],
         vec!["--background", "--watch-pid", "1", "--", "true"],
+        vec!["--background", "--parent-pid", "1", "--", "true"],
         vec!["--stdout", "x", "--", "true"],
     ] {
         let output = guard(&args).output().unwrap();

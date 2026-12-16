@@ -213,9 +213,10 @@ def children [pid: int]: nothing -> list<int> {
 
 # Start a case in the background and return the pid of nono (or of the launcher, which
 # becomes nono through exec), the leader of a process group of its own, whose id is that
-# pid. No shell does the process control: `agent-guard --background` detaches a Nushell
-# script, which runs `agent-guard -- <command>`; that guard starts the command as the
-# leader of a new group. The script is the live parent the guard insists on.
+# pid. No shell does the process control: `agent-guard --background` starts a Nushell
+# script without waiting for it (no new session, no new group), which runs
+# `agent-guard -- <command>`; that guard starts the command as the leader of a new
+# group. The script is the live parent the guard insists on.
 def spawn [ctx: record, profile: string, seconds: string]: nothing -> any {
     let guard = ($nu.home-dir | path join ".local" "bin" "agent-guard")
     if not ($guard | path exists) { error make {msg: $"test-nono-tmp: ($guard) not found: run just agent-guard"} }
