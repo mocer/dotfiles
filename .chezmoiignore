@@ -31,17 +31,18 @@ claude-code-with-bedrock
 
 {{ if eq $role "node" -}}
 # Headless node: no agent stack, no GUI applications, no Rust or Python toolchain.
-# The tools of a node are the whitelist in .config/mise/conf.d/node.toml.
+# The tools of a node are the whitelist in .config/mise/conf.d/node.toml. .profile stays:
+# an SSH login starts a login shell, which reads it, and it puts ~/.local/bin on PATH.
 .local/bin/agent-run.nu
 .local/bin/agent-creds.nu
 .config/nono
 .config/zed
 .config/alacritty
 .config/mpv
+.config/gh
 .config/nushell/mcp.nu
 .config/nushell/modules
 .cargo
-.profile
 .zprofile
 .config/mise/conf.d/agent.toml
 .config/mise/conf.d/editor.toml

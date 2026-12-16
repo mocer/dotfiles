@@ -1,0 +1,12 @@
+{{- /*
+  autoload/functions.nu for this machine: the shared file, which must stay plain Nushell
+  (scripts/nu-check.nu and the audit parse it as it is), minus what a headless node does
+  not have. A node has no modules/agent-tools.nu (agent stack), so the line that loads it
+  is dropped there.
+  Used by the three per-OS autoload/functions.nu.tmpl wrappers.
+*/ -}}
+{{- $f := includeTemplate "nushell/autoload/functions.nu" . -}}
+{{- if eq (includeTemplate "role" .) "node" -}}
+{{-   $f = replace "use ../modules/agent-tools.nu *\n" "" $f -}}
+{{- end -}}
+{{ $f -}}

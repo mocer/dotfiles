@@ -72,7 +72,9 @@ and only the mise tools listed in `dot_config/mise/conf.d/node.toml`: Nushell, H
 `just`, `jj`, `rg`, `fd`, `bat`, `bottom`, `sd`, `jaq`, `xh`, `rage`, `starship`, `atuin`,
 `zoxide`, `carapace`. It gets none of the agent stack (launcher, `agent-creds.nu`,
 `agent-guard`, nono profiles, the Nushell MCP files), Zed, Alacritty (and its themes), mpv,
-the `.profile` and `.zprofile` files, or the Cargo configuration. `just doctor` reports
+`.zprofile`, the GitHub CLI configuration (`~/.config/gh`), or the Cargo configuration.
+`.profile` stays: an SSH login starts a login shell that reads it, and it puts
+`~/.local/bin` on `PATH`. `just doctor` reports
 the checks that do not apply as `n/a`.
 
 All checks of role and profiles are in one template, `.chezmoitemplates/validate`. The
