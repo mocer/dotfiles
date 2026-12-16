@@ -17,7 +17,7 @@
 {{- $profiles := promptMultichoiceOnce . "profiles" "Profiles" $choices -}}
 {{- /* --promptMultichoice 'Profiles=' (no profile) gives one empty name: drop it */ -}}
 {{- $profiles = without $profiles "" -}}
-{{- $_ = includeTemplate "validate" (dict "role" $role "profiles" $profiles "os" .chezmoi.os) -}}
+{{- $_ = includeTemplate "validate" (dict "role" $role "profiles" $profiles "os" .chezmoi.os "home" .chezmoi.homeDir "identity" true) -}}
 {{- $poste    := has "poste" $profiles -}}
 {{- $hwdec    := dict "darwin" "videotoolbox" "linux" "vaapi" "windows" "d3d11va" -}}
 sourceDir  = {{ .chezmoi.sourceDir | quote }}

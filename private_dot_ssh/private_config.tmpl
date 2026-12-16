@@ -1,6 +1,11 @@
+{{- $role := includeTemplate "role" . -}}
+{{- $id := includeTemplate "identity" . | fromJson -}}
+{{- $ghKey := get (get $id "github" | default dict) "key" | default (get $id.git "signing_key") -}}
+{{- /* A node has no private key: ssh asks the agent forwarded by `ssh -A`, same IdentityFile lines. */ -}}
 # Managed by chezmoi. Private keys live in KeePassXC (SSH Agent);
 # IdentityFile points to the public key so ssh asks the agent for that key only.
-{{- if eq .chezmoi.os "darwin" }}
+{{- /* OrbStack is detected at apply time with stat, not `output`: the Include reads that file. */}}
+{{- if and (eq .chezmoi.os "darwin") (stat (joinPath .chezmoi.homeDir ".orbstack" "ssh" "config")) }}
 
 # OrbStack: 'orb' SSH host for Linux machines (must stay before any Host block)
 Include ~/.orbstack/ssh/config
@@ -10,14 +15,16 @@ Include ~/.orbstack/ssh/config
 Host github.com
     HostName github.com
     User git
-    IdentityFile ~/.ssh/id_ed25519_developer.pub
+{{- if $ghKey }}
+    IdentityFile ~/.ssh/{{ base $ghKey }}
+{{- end }}
     IdentitiesOnly yes
 {{- if has "poste" .profiles }}
 
 # Work - Posteitaliane (GHE)
 Host posteitaliane.ghe.com
     HostName posteitaliane.ghe.com
-    User posteitaliane
-    IdentityFile ~/.ssh/id_ed25519_posteitaliane.pub
+    User {{ $id.poste.user }}
+    IdentityFile ~/.ssh/{{ base $id.poste.key }}
     IdentitiesOnly yes
 {{- end }}

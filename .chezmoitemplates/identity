@@ -1,0 +1,10 @@
+{{- /*
+  The personal identity of this machine's user, as JSON (use: includeTemplate "identity" . | fromJson).
+  Source: ~/.config/chezmoi/identity/identity.toml, from the user's own private identity
+  repository (see identity.example/README.md). The key "dir" is added: the directory of
+  that repository. Call includeTemplate "role" . first: it validates this file.
+*/ -}}
+{{- $dir := joinPath .chezmoi.homeDir ".config" "chezmoi" "identity" -}}
+{{- $id := include (joinPath $dir "identity.toml") | fromToml -}}
+{{- $_ := set $id "dir" $dir -}}
+{{- $id | toJson -}}

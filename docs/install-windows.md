@@ -97,6 +97,8 @@ Skip this step for any other profile: without `poste` nothing in the repository 
 
 ## 6. Initialise chezmoi
 
+Before this, clone your personal identity repository into `~/.config/chezmoi/identity` (`ssh -A` first, a one-time token as the fallback; see `identity.example/README.md` in the clone). `chezmoi init` stops with a message when `identity.toml` is missing or incomplete.
+
 ```sh
 chezmoi init --source <clone>
 ```

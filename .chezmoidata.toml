@@ -1,7 +1,12 @@
 # Shared defaults used by chezmoi templates on every managed machine.
 
-# Default locale for shell sessions and user-facing command-line tools.
-locale = "it_IT.UTF-8"
+# Locale for shell sessions and user-facing command-line tools. Empty: the system's own
+# locale is kept. A machine sets it under [data] in ~/.config/chezmoi/chezmoi.toml
+# (for example locale = "en_US.UTF-8"); `just doctor` warns when it does not exist.
+locale = ""
+
+# Greeting printed by an interactive Nushell. Override under [data] in chezmoi.toml.
+welcome_msg = "Default shell message"
 
 # Default maximum size of the local sccache cache.
 sccache_cache_size = "50G"

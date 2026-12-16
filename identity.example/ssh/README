@@ -1,0 +1,2 @@
+Public keys and allowed_signers of your identity go here (the files named in
+identity.toml). Public data only: never a private key.

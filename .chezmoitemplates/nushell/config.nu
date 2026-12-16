@@ -56,4 +56,4 @@ alias jn  = jj new
 alias js  = jj squash
 alias jgp = jj git push
 
-if $nu.is-interactive { print "Hi Mocer, may the force be with you!" }
+if $nu.is-interactive { print {{ .welcome_msg | toJson }} }

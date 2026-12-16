@@ -24,3 +24,23 @@ stripComponents = 3
 include = ["*/skills/nushell/**"]
 exact = true
 {{ end -}}
+{{- /* Public keys and allowed_signers of the personal identity, copied from the identity repository (~/.config/chezmoi/identity) into ~/.ssh. An external, not a source file, because the target names come from identity.toml. refreshPeriod 1s: a change in the identity repository shows on the next apply. */}}
+{{- $id := includeTemplate "identity" . | fromJson }}
+{{- $git := $id.git }}
+{{- $files := list (get $git "signing_key") (get $git "allowed_signers") (get (get $id "github" | default dict) "key") }}
+{{- if has "poste" .profiles }}
+{{-   $files = append $files $id.poste.key }}
+{{- end }}
+{{- $idDir := $id.dir | replace "\\" "/" }}
+{{- $seen := list }}
+{{ range $f := $files }}
+{{-   if and $f (not (has (base $f) $seen)) }}
+{{-     $seen = append $seen (base $f) }}
+# Personal identity: {{ base $f }}
+[{{ printf ".ssh/%s" (base $f) | quote }}]
+type = "file"
+url = {{ printf "file://%s/%s" (ternary (printf "/%s" $idDir) $idDir (eq $.chezmoi.os "windows")) $f | quote }}
+refreshPeriod = "1s"
+
+{{   end }}
+{{- end }}

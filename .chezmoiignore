@@ -17,7 +17,6 @@ claude-code-with-bedrock
 .claude/settings.json
 .claude/CLAUDE.md
 .claude/skills
-.ssh/id_ed25519_posteitaliane.pub
 {{ else if not $arns -}}
 .claude/settings.json
 {{ end -}}
@@ -79,6 +78,7 @@ AppData
 {{ end -}}
 
 # Repository-only files
+identity.example/**
 README.md
 justfile
 .gitattributes

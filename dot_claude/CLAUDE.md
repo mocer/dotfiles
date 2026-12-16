@@ -34,8 +34,8 @@
   `just upgrade-nu`, bootstrap scripts, `chezmoi apply`, `chezmoi re-add`,
   deploys, `oc apply`/`oc delete`/`oc rollout`, `git push`, `jj git push`.
 - Do not commit unless asked.
-- Machines: macOS (arm64), Windows 11 (amd64), Ubuntu. Say when a command is
-  OS-specific. On Windows your shell tool is not Nushell: use `nu -c '...'`
+- Clients: macOS (arm64), Ubuntu desktop and Windows 11 (amd64); nodes: headless
+  Debian. Say when a command is OS-specific. On Windows your shell tool is not Nushell: use `nu -c '...'`
   and watch the quoting.
 
 ## Sandbox

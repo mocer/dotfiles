@@ -21,7 +21,8 @@ def main [--skip-activation] {
 
     # The role decides what applies: a headless node has no Rust, Python or agent stack.
     # No role (a machine initialised before roles existed) is a failure, not a guess.
-    let role = (machine-role)
+    let data = (machine-data)
+    let role = ($data | get -o role | default null)
     $results = ($results | append (check ($role != null) $"role is set \(($role | default 'unset')\)" "chezmoi init"))
     let node = ($role == "node")
     let windows = ($nu.os-info.name == "windows")
@@ -73,6 +74,7 @@ def main [--skip-activation] {
     $results = ($results | append (check ($running == $pinned) $"nu ($running) matches the pin ($pinned)" "just upgrade-nu <version>"))
 
     $results = ($results | append (duplicate-key-warnings))
+    $results = ($results | append (locale-warnings ($data | get -o locale | default "")))
 
     $results = ($results | append (check ($nu.home-dir | path join ".config" "git" "ignore" | path exists) "global Git ignore"))
 
@@ -148,12 +150,34 @@ def main [--skip-activation] {
     print "\nAll checks passed."
 }
 
-# The role in the chezmoi data ("client" or "node"), or null when it is not set. Asks
-# chezmoi, so a custom --config is honoured.
-def machine-role []: nothing -> any {
+# The chezmoi data of this machine (role, profiles, locale, ...), or an empty record when
+# chezmoi cannot say. Asks chezmoi, so a custom --config is honoured.
+def machine-data []: nothing -> record {
     let data = (do { ^chezmoi data --format json } | complete)
-    if $data.exit_code != 0 { return null }
-    try { $data.stdout | from json | get -o role | default null } catch { null }
+    if $data.exit_code != 0 { return {} }
+    try { $data.stdout | from json } catch { {} }
+}
+
+# A locale set in chezmoi.toml (`locale`) that this system does not have is a warning: the
+# shell would start with LANG, LC_ALL pointing at nothing. Empty means the system's own
+# locale is kept, nothing to check. Linux: `locale -a` (names compared without case and
+# without the dash of the codeset: it_IT.UTF-8 is listed as it_IT.utf8). macOS: the
+# directory of that name under /usr/share/locale. Windows: not applicable (the variables
+# are not set there).
+def locale-warnings [locale: string]: nothing -> list<record> {
+    if ($locale | is-empty) { return [] }
+    let os = $nu.os-info.name
+    if $os == "windows" { return [(not-applicable $"locale ($locale)" "Windows")] }
+    let norm = {|s| $s | str lowercase | str replace --all "-" "" }
+    let present = if $os == "macos" {
+        ["/usr/share/locale" $locale] | path join | path exists
+    } else {
+        let out = (do { ^locale -a } | complete)
+        ($out.exit_code == 0) and (($out.stdout | lines | each {|l| do $norm $l }) | any {|l| $l == (do $norm $locale) })
+    }
+    if $present { [] } else {
+        [{ok: true, warn: true, label: $"locale ($locale) from chezmoi.toml is not installed on this system: install it or change `locale` under [data]", hint: ""}]
+    }
 }
 
 # A check that does not apply on this kind of machine: reported, never missing.
