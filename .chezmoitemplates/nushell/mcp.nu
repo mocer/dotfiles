@@ -1,6 +1,7 @@
 {{- $win := eq .chezmoi.os "windows" -}}
 {{- $shims := ternary (joinPath (env "LOCALAPPDATA") "mise" "shims") (joinPath .chezmoi.homeDir ".local" "share" "mise" "shims") $win -}}
-# Minimal configuration for `nu --mcp` (agent MCP server in Zed), on by default on macOS and Linux, never on Windows (templates/nushell-mcp).
+# Minimal configuration for `nu --mcp` (agent MCP server in Zed), on by default on
+# macOS and Linux, never on Windows (.chezmoitemplates/nushell-mcp).
 # Managed by chezmoi: edit .chezmoitemplates/nushell/mcp.nu in the dotfiles repository.
 # Must never print: stdout is the MCP channel. `--config` replaces config.nu, but
 # `nu --mcp` still loads the user autoload and the vendor autoload (unlike

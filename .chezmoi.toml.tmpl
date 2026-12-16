@@ -43,7 +43,6 @@
 {{- /* Per-machine overrides set by hand (chezmoi edit-config) are kept: a key is written only when it differs from the default of .chezmoidata, so defaults keep coming from there. */ -}}
 {{- $defaults := include (joinPath .chezmoi.sourceDir ".chezmoidata.toml") | fromToml -}}
 {{- $bedrockDefaults := (include (joinPath .chezmoi.sourceDir ".chezmoidata" "bedrock.toml") | fromToml).bedrock -}}
-{{- $mpvDefaults := (include (joinPath .chezmoi.sourceDir ".chezmoidata" "mpv.toml") | fromToml).mpv -}}
 {{- $hwdec    := dict "darwin" "videotoolbox" "linux" "vaapi" "windows" "d3d11va" -}}
 sourceDir  = {{ .chezmoi.sourceDir | quote }}
 encryption = "age"
@@ -94,9 +93,10 @@ role     = {{ $role | quote }}
 profiles = [{{ range $i, $p := $profiles }}{{ if $i }}, {{ end }}{{ $p | quote }}{{ end }}]
 
 [data.mpv]
-{{- /* a stored value other than the default is kept */}}
+{{- /* a stored value other than the per-OS value below is kept */}}
+{{- $mpvOs := get $hwdec .chezmoi.os | default "auto" }}
 {{- $mpvStored := get (get . "mpv" | default dict) "hardware_decoding" }}
-hardware_decoding = {{ ternary $mpvStored (get $hwdec .chezmoi.os | default "auto") (and (ne $mpvStored "") (ne $mpvStored $mpvDefaults.hardware_decoding)) | quote }}
+hardware_decoding = {{ ternary $mpvStored $mpvOs (and (ne $mpvStored "") (ne $mpvStored $mpvOs)) | quote }}
 {{- if $poste }}
 
 [data.bedrock]

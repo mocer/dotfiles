@@ -8,10 +8,11 @@
   Profile "poste" enables: GitHub Enterprise Copilot, Claude Agent (ACP) and the
   native Bedrock provider. Bedrock blocks are rendered only when all ARNs exist.
 
-  With the Nushell MCP server on (templates/nushell-mcp: macOS and Linux by default,
-  never on Windows) the agent also gets it (context_servers: stdio, command/args/env
-  at the top level of the entry). It starts through agent-run.nu (nono profile
-  dev-tools: dev-base with the network blocked), so it runs inside the kernel sandbox.
+  With the Nushell MCP server on (.chezmoitemplates/nushell-mcp: macOS and Linux by
+  default, never on Windows) the agent also gets it (context_servers: stdio,
+  command/args/env at the top level of the entry). It starts through agent-run.nu
+  (nono profile dev-tools: dev-base with the network blocked), so it runs inside the
+  kernel sandbox.
 
   Which Claude entry on which OS (agent_servers):
   - macOS, Linux: only "Claude (nono)" (type "custom"): the Claude Code adapter
