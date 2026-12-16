@@ -10,15 +10,40 @@
   --promptMultichoice Profiles=...): keep them short and stable.
   No default for the role: a missing or invalid answer stops init (templates/validate).
 */ -}}
-{{- $role     := promptChoiceOnce . "role" "Role" (list "client" "node") -}}
+{{- /* The stored role and profiles are the default of a prompt asked again (init --prompt): Enter keeps them. */ -}}
+{{- $storedRole := get . "role" | default "" -}}
+{{- $role := "" -}}
+{{- /* if, not ternary: both branches of a ternary would run, and prompt twice */ -}}
+{{- if $storedRole -}}
+{{-   $role = promptChoiceOnce . "role" "Role" (list "client" "node") $storedRole -}}
+{{- else -}}
+{{-   $role = promptChoiceOnce . "role" "Role" (list "client" "node") -}}
+{{- end -}}
 {{- /* includeTemplate, not template: the config template cannot use the template action */ -}}
 {{- $_ := includeTemplate "validate" (dict "role" $role "profiles" (list) "os" .chezmoi.os) -}}
 {{- $choices  := ternary (list "syncthing" "llm-node") (list "poste" "mobile") (eq $role "node") -}}
-{{- $profiles := promptMultichoiceOnce . "profiles" "Profiles" $choices -}}
+{{- $stored   := without ((get . "profiles") | default list) "" -}}
+{{- $profiles := list -}}
+{{- if $stored -}}
+{{-   $profiles = promptMultichoiceOnce . "profiles" "Profiles" $choices $stored -}}
+{{- else -}}
+{{-   $profiles = promptMultichoiceOnce . "profiles" "Profiles" $choices -}}
+{{- end -}}
 {{- /* --promptMultichoice 'Profiles=' (no profile) gives one empty name: drop it */ -}}
 {{- $profiles = without $profiles "" -}}
 {{- $_ = includeTemplate "validate" (dict "role" $role "profiles" $profiles "os" .chezmoi.os "home" .chezmoi.homeDir "identity" true) -}}
 {{- $poste    := has "poste" $profiles -}}
+{{- /* Data that only a profile uses must not vanish silently: the ARNs are written below only with poste. */ -}}
+{{- $kept := get . "bedrock" | default dict -}}
+{{- $arnKeys := list -}}
+{{- range $k := list "opus_arn" "sonnet_arn" "haiku_arn" -}}
+{{-   if get $kept $k -}}{{- $arnKeys = append $arnKeys $k -}}{{- end -}}
+{{- end -}}
+{{- $_ = includeTemplate "validate" (dict "role" $role "profiles" $profiles "os" .chezmoi.os "keep" $arnKeys) -}}
+{{- /* Per-machine overrides set by hand (chezmoi edit-config) are kept: a key is written only when it differs from the default of .chezmoidata, so defaults keep coming from there. */ -}}
+{{- $defaults := include (joinPath .chezmoi.sourceDir ".chezmoidata.toml") | fromToml -}}
+{{- $bedrockDefaults := (include (joinPath .chezmoi.sourceDir ".chezmoidata" "bedrock.toml") | fromToml).bedrock -}}
+{{- $mpvDefaults := (include (joinPath .chezmoi.sourceDir ".chezmoidata" "mpv.toml") | fromToml).mpv -}}
 {{- $hwdec    := dict "darwin" "videotoolbox" "linux" "vaapi" "windows" "d3d11va" -}}
 sourceDir  = {{ .chezmoi.sourceDir | quote }}
 encryption = "age"
@@ -49,19 +74,35 @@ args    = ["exec", "aqua:nushell/nushell", "--", "nu"]
 {{- end }}
 
 [data]
-# Overrides of .chezmoidata defaults for this machine only.
+# Overrides of .chezmoidata defaults for this machine only. `chezmoi init` keeps every
+# key below that differs from its default. Set them with `chezmoi edit-config`, for example:
 # cargo_jobs = 8
 # sccache_cache_size = "20G"
 # ghr_root = "~/Repos"
+# locale = "en_US.UTF-8"
+# welcome_msg = "Hello"
+{{- range $k := list "cargo_jobs" "sccache_cache_size" "ghr_root" "locale" "welcome_msg" "nushell_mcp" "local_llm_port" }}
+{{-   if and (hasKey $ $k) (or (not (hasKey $defaults $k)) (ne (get $ $k) (get $defaults $k))) }}
+{{ $k }} = {{ get $ $k | toJson }}
+{{-   end }}
+{{- end }}
 role     = {{ $role | quote }}
 profiles = [{{ range $i, $p := $profiles }}{{ if $i }}, {{ end }}{{ $p | quote }}{{ end }}]
 
 [data.mpv]
-hardware_decoding = {{ get $hwdec .chezmoi.os | default "auto" | quote }}
+{{- /* a stored value other than the default is kept */}}
+{{- $mpvStored := get (get . "mpv" | default dict) "hardware_decoding" }}
+hardware_decoding = {{ ternary $mpvStored (get $hwdec .chezmoi.os | default "auto") (and (ne $mpvStored "") (ne $mpvStored $mpvDefaults.hardware_decoding)) | quote }}
 {{- if $poste }}
 
 [data.bedrock]
-opus_arn   = {{ promptStringOnce . "bedrock.opus_arn"   "Opus inference profile ARN (empty to skip)"   | quote }}
-sonnet_arn = {{ promptStringOnce . "bedrock.sonnet_arn" "Sonnet inference profile ARN (empty to skip)" | quote }}
-haiku_arn  = {{ promptStringOnce . "bedrock.haiku_arn"  "Haiku inference profile ARN (empty to skip)"  | quote }}
+opus_arn   = {{ promptStringOnce . "bedrock.opus_arn"   "Opus inference profile ARN (empty to skip)" (get $kept "opus_arn") | quote }}
+sonnet_arn = {{ promptStringOnce . "bedrock.sonnet_arn" "Sonnet inference profile ARN (empty to skip)" (get $kept "sonnet_arn") | quote }}
+haiku_arn  = {{ promptStringOnce . "bedrock.haiku_arn"  "Haiku inference profile ARN (empty to skip)" (get $kept "haiku_arn") | quote }}
+{{- range $k := list "region" "profile" "default_model" }}
+{{-   $v := get $kept $k }}
+{{-   if and $v (ne $v (get $bedrockDefaults $k)) }}
+{{ $k }} = {{ $v | quote }}
+{{-   end }}
+{{- end }}
 {{- end }}

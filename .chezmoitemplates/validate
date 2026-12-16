@@ -48,6 +48,12 @@
 {{-   end -}}
 {{- end -}}
 
+{{- /* Data that only a profile uses, kept in the existing config, must not be dropped by a new profile set (init passes the names of the keys it would lose) */ -}}
+{{- $keep := get . "keep" | default list -}}
+{{- if and $keep (not (has "poste" $profiles)) -}}
+{{-   fail (printf "the existing chezmoi.toml has [data.bedrock] (%s) but the profiles have no poste: init would drop these keys. Keep poste, or remove [data.bedrock] on purpose first (chezmoi edit-config), then run chezmoi init again" (join ", " $keep)) -}}
+{{- end -}}
+
 {{- /* Personal identity (both roles: a node needs a git identity too). Skipped at the first call of init, before the profiles are known. */ -}}
 {{- if get . "identity" -}}
 {{-   $dir := joinPath .home ".config" "chezmoi" "identity" -}}
