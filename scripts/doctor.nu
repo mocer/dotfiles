@@ -116,6 +116,11 @@ def main [--skip-activation] {
         $results = ($results | append (check ($mcp_check.exit_code == 0) "Nushell MCP server exposes only agent-safe commands" "just check-mcp"))
     }
 
+    # Zed's own agent sandboxes its terminal and fetch tools with bwrap on Linux clients.
+    if ($nu.os-info.name == "linux") and not $node {
+        $results = ($results | append (bwrap-warnings))
+    }
+
     # Agent toolkit: only machines of profile poste have ~/.claude/CLAUDE.md.
     if $node {
         $results = ($results | append (not-applicable "agent toolkit (~/.claude)" $na_reason))
@@ -182,6 +187,29 @@ def locale-warnings [locale: string]: nothing -> list<record> {
     }
     if $present { [] } else {
         [{ok: true, warn: true, label: $"locale ($locale) from chezmoi.toml is not installed on this system: install it or change `locale` under [data]", hint: ""}]
+    }
+}
+
+# Zed's agent sandbox on Linux needs a non-setuid `bwrap` on PATH: without it the native
+# agent's terminal and fetch tools run unsandboxed and only Zed's confirmations guard them.
+# A warning, not a failure (an agent session can still be useful).
+def bwrap-warnings []: nothing -> list<record> {
+    let doc = "https://zed.dev/docs/ai/sandboxing"
+    let found = (which bwrap | get -o 0.path)
+    if $found == null {
+        return [{ok: true, warn: true, label: $"bwrap not found on PATH: Zed's agent terminal and fetch run unsandboxed \(install bubblewrap; see ($doc)\)", hint: ""}]
+    }
+    # The link is followed (path expand), then the owner-execute column of the mode string
+    # (`rwsr-xr-x`): `s` (or `S`) there is the setuid bit. Nushell only, no external stat.
+    let mode = (try { ls -lD ($found | path expand) | get mode.0 } catch { "" })
+    if ($mode | str length) < 3 {
+        return [{ok: true, warn: true, label: $"cannot read the mode of bwrap ($found): check it is not setuid-root \(see ($doc)\)", hint: ""}]
+    }
+    let setuid = (($mode | str substring 2..2) in ["s" "S"])
+    if $setuid {
+        [{ok: true, warn: true, label: $"bwrap ($found) is setuid-root, which Zed refuses to run: install a non-setuid Bubblewrap \(see ($doc)\)", hint: ""}]
+    } else {
+        []
     }
 }
 

@@ -348,6 +348,25 @@ you get depends on the OS:
 | macOS, Linux  | `Claude (nono)`  | the adapter inside nono, profile `dev-frontier`; no `claude-acp` entry (it would run unsandboxed) |
 | Windows       | none             | no Claude Code in Zed (there is no nono): Zed's own agent on the native Bedrock provider, same ARNs, region and profile; no MCP server |
 
+Two sandboxes exist, on purpose, for two different agents:
+
+| | nono (`agent-run.nu`) | Zed's own sandbox |
+| --- | --- | --- |
+| Started for | `Claude (nono)` (profile `dev-frontier`) and the Nushell MCP server (`dev-tools`) | the native agent's terminal and fetch tools only |
+| OS mechanism | kernel sandbox of nono (macOS, Linux) | Seatbelt on macOS, `bwrap` on Linux; on Windows it depends on the Zed version (see `docs/install-windows.md`) |
+| Reads | strict: home is not readable, secrets stay with the supervisor | not restricted: most of the filesystem is readable |
+| Writes | the working directory and what the profile grants | the open project directories and a temp dir; `.git` read-only |
+| Network | the profile's proxy allowlist | blocked until you approve a host (once, for the thread, always) or all hosts; Unix sockets blocked |
+| Not covered | nothing the profile does not grant | MCP servers, external agents (`Claude (nono)`), and the file tools (`edit_file`, `write_file`, `delete_path`) |
+
+The Zed sandbox does not restrict reads: the guard of the native agent is the confirmation of each command (`agent.tool_permissions.default = "confirm"` in the template, so the agent asks and never runs a command silently or fails closed). The only exception is `mcp:nushell:evaluate`, allowed because the server runs inside nono (`dev-tools`) and Zed's sandbox does not cover MCP tools; it is rendered only when the Nushell MCP server is. Edits and writes inside the project do not ask even with `confirm`.
+
+Rules of use for the native agent (the escape hatch for web research and the like):
+- Approve network access per host, with "only this time" or "this thread".
+- Use "always" only for hosts you trust for good, and bring the rule into `.chezmoitemplates/zed/settings.json`: Zed writes it into `settings.json` (`agent.sandbox_permissions` or `agent.tool_permissions`), `chezmoi diff` shows it and `chezmoi apply` would drop it. An approval for the thread is not stored.
+- Never open the home directory or `~/.config` as a Zed project: writes inside an open project do not prompt.
+- On Linux the sandbox needs a non-setuid `bwrap` (package `bubblewrap`); `just doctor` warns when it is missing. On Windows see `docs/install-windows.md`.
+
 
 - `CLAUDE.md`: toolkit, rules and boundaries (what it never runs unasked).
 - `settings.json`: besides Bedrock, `permissions`: state-changing commands

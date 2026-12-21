@@ -170,7 +170,13 @@ When it ends, open a new terminal, go to `<clone>` and run `just doctor`: every 
 1. In a PowerShell started the way Zed is started, run `aws sts get-caller-identity --profile claude-code`. It must print your account; the company helper may ask you to sign in first.
 2. In Zed, open the Agent Panel and send a short message with the default model (Sonnet). An answer means the credential helper, Bedrock and the inference profile ARN work together.
 3. Pick Opus and Haiku in the model list and send a message with each.
-4. Zed does not enable tools for custom inference profile ARNs: the agent can chat and answer, but may not be able to run commands or edit files. This is a limit of the native provider, not of the dotfiles.
+4. Tools and permissions. In a new thread ask the agent, one request at a time:
+   - to read a file of the project: it must work without a prompt;
+   - to write a file outside the project (for example `~/zed-sandbox-test`): Zed must ask first. Approve `only this time`, never `always`;
+   - to fetch a URL: Zed must ask first (network is blocked in the sandbox until you approve). Approve `only this time`.
+   If Zed does not ask, the sandbox is not active: see the next paragraph.
+
+Zed Agent has its own OS sandbox for the terminal and fetch tools. Its requirements change between Zed versions: see [Zed, Sandboxing](https://zed.dev/docs/ai/sandboxing) (Requirements, Windows). Look at the lock icon at the top right of an agent thread: if the sandbox is off, terminal and fetch run unsandboxed and only the confirmations guard them. The file tools (`edit_file`, `write_file`, `delete_path`) are never sandboxed: they are governed by `agent.tool_permissions` (`confirm` in the template; edits inside the project do not ask). Approving `always` stores the permission in your Zed `settings.json`; `chezmoi diff` shows it, and `chezmoi apply` asks before overwriting the file with the template, which drops it.
 
 If the thread cannot authenticate, see the `poste` entries of the troubleshooting section. The credential modes `renew` and `static` (`AGENT_RUN_CREDENTIALS`, README "Credential renewal") belong to the agent launcher, which Windows does not have: Zed's agent gets its credentials from the AWS profile `claude-code`, whose `credential_process` runs the company helper.
 
@@ -208,5 +214,5 @@ App Installer is pinned, so the upgrade skips it. The Microsoft Store updates it
 **`poste`: the Zed agent (or Claude Code in a terminal) fails to authenticate.**
 - The company session expired. Run the helper once, the same command `credential_process` runs, without printing its output: `& "$HOME\claude-code-with-bedrock\credential-process.exe" --profile claude-code | Out-Null`. Complete the sign-in it asks for, then start a new thread.
 - The helper is missing or misnamed. The templates call exactly `%USERPROFILE%\claude-code-with-bedrock\credential-process.exe`; rename the file from the package if needed (step 5).
-- Wrong region: `AWS_REGION` in `~/.claude/settings.json` comes from `.chezmoidata/bedrock.toml` and must be the region of your inference profile ARNs. Claude Code uses `AWS_REGION` first ([Claude Code on Amazon Bedrock](https://code.claude.com/docs/en/amazon-bedrock)).
-- The model resolves to a built-in or global profile instead of your ARN. This happens when an ARN is empty: the Bedrock files are not rendered, and Claude Code falls back to its default model IDs. Run `chezmoi init --source <clone> --prompt`, enter the three ARNs, then `chezmoi apply`.
+- Wrong region: the Zed agent takes the region from `language_models.bedrock.region` in Zed's `settings.json`, rendered from `.chezmoidata/bedrock.toml`; it must be the region of your inference profile ARNs. If you run `claude` in a terminal, `AWS_REGION` in `~/.claude/settings.json` (same source) is used first ([Claude Code on Amazon Bedrock](https://code.claude.com/docs/en/amazon-bedrock)).
+- The agent offers no Bedrock model of yours, or a built-in one. This happens when an ARN is empty: Zed's Bedrock blocks (`language_models.bedrock`, the default and favorite models) are rendered only when all three ARNs exist. If you run `claude` in a terminal, it falls back to its default model IDs. Run `chezmoi init --source <clone> --prompt`, enter the three ARNs, then `chezmoi apply`.

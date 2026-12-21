@@ -20,11 +20,12 @@ Private SSH keys live only in KeePassXC (SSH Agent). They are never on disk and 
 
 ```sh
 sudo apt-get update
-sudo apt-get install git build-essential curl keepassxc-full
+sudo apt-get install git build-essential curl bubblewrap keepassxc-full
 ```
 
 - `build-essential` provides the C compiler (`cc`) that rustup and the `cargo:` tools need.
 - `curl` is needed by the official mise and rustup scripts. The Ubuntu desktop seeds do not list it (it is in the server seed), so a standard desktop install does not ship it.
+- `bubblewrap` provides `bwrap`, which Zed's own agent uses to sandbox its terminal and fetch tools. Without it those tools run unsandboxed and only Zed's confirmations guard them ([Zed, Sandboxing](https://zed.dev/docs/ai/sandboxing)).
 - `keepassxc-full`, not `keepassxc-minimal`: the Debian packaging that Ubuntu inherits splits KeePassXC in two builds, and the minimal one is built without the SSH Agent. The `keepassxc` package is only a transitional package that depends on one of the two.
 
 Open a new terminal.
@@ -65,7 +66,7 @@ cd ~/Repos/github.com/<owner>/dotfiles
 bash scripts/bootstrap-ubuntu.sh
 ```
 
-The script refuses to run as root; it calls `sudo` itself for `apt-get`. It checks `git`, `cc`, `curl` and `keepassxc-full` (and stops if one is missing), checks `SSH_AUTH_SOCK` and `ssh-add -l`, installs Alacritty with `apt-get` and Zed with its official script, installs chezmoi and mise into `~/.local/bin` and rustup (with `rust-analyzer`) with their official scripts, and puts `~/.local/bin` and `~/.cargo/bin` on the `PATH` of the script only: it edits no shell profile, chezmoi manages them. It never starts, installs or replaces an SSH agent. It ends with `gh auth login`: follow the browser flow (SSH protocol; the key upload is skipped, your keys are already on GitHub).
+The script refuses to run as root; it calls `sudo` itself for `apt-get`. It checks `git`, `cc`, `curl`, `bwrap` and `keepassxc-full` (and stops if one is missing), checks `SSH_AUTH_SOCK` and `ssh-add -l`, installs Alacritty with `apt-get` and Zed with its official script, installs chezmoi and mise into `~/.local/bin` and rustup (with `rust-analyzer`) with their official scripts, and puts `~/.local/bin` and `~/.cargo/bin` on the `PATH` of the script only: it edits no shell profile, chezmoi manages them. It never starts, installs or replaces an SSH agent. It ends with `gh auth login`: follow the browser flow (SSH protocol; the key upload is skipped, your keys are already on GitHub).
 
 Every step checks first and skips what is already there, so you can run it again. Open a new terminal when it ends.
 

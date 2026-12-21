@@ -40,6 +40,8 @@
 {{- $mcpHome := joinPath .chezmoi.homeDir ".cache" "agent-tmp" "nu-mcp" -}}
 {{- $miseHome := joinPath .chezmoi.homeDir ".local" "share" "mise" -}}
 {{- $bedrock := and $poste (get $b "opus_arn") (get $b "sonnet_arn") (get $b "haiku_arn") -}}
+{{- /* The Nushell MCP server is rendered (context_servers.nushell below, and its tool rule in agent.tool_permissions). */ -}}
+{{- $mcpOn := and $poste (eq (includeTemplate "nushell-mcp" .) "true") -}}
 // Zed settings — managed by chezmoi: edit .chezmoitemplates/zed/settings.json.
 //
 // To see all of Zed's default settings without changing your
@@ -71,7 +73,7 @@
     "enterprise_uri": "https://posteitaliane.ghe.com",
   },
 {{- end }}
-{{- if and $poste (eq (includeTemplate "nushell-mcp" .) "true") }}
+{{- if $mcpOn }}
   // Nushell MCP server (stdio). mcp.nu keeps config.nu out: stdout is the channel.
   // `nu --mcp` loads the user and vendor autoload directories even with --config
   // (interactive commands, shell hooks), unlike `nu -c`. --config-home and
@@ -128,6 +130,16 @@
       { "provider": "google", "model": "gemini-3.1-pro-preview", "enable_thinking": true, "effort": "high" },
     ],
     "model_parameters": [],
+{{- /* Zed's own sandbox covers only the native agent's terminal and fetch tools, and Zed asks before a command or a new network host: that confirmation is the guard of this agent, so the default stays "confirm" (never fail closed, never silent). No always_allow patterns, no sandbox_permissions: an "always" approval written by the UI shows in chezmoi diff. */}}
+    "tool_permissions": {
+      "default": "confirm",
+{{- if $mcpOn }}
+{{- /* Allowed because the server runs inside nono (profile dev-tools); Zed's sandbox does not cover MCP tools. The name is mcp:<context_servers key>:<tool>. */}}
+      "tools": {
+        "mcp:nushell:evaluate": { "default": "allow" },
+      },
+{{- end }}
+    },
   },
   "agent_buffer_font_size": 16,
   "auto_signature_help": true,
@@ -155,8 +167,8 @@
     },
   },
 {{- if $bedrock }}
-  // Native Bedrock provider: chat and inline assist only. Zed does not
-  // enable tools for custom inference profile ARNs; use Claude Agent for edits.
+  // Native Bedrock provider (custom inference profile ARNs): chat, inline assist and
+  // the agent's tools. On Windows it is the only agent.
   "language_models": {
     "bedrock": {
       "authentication_method": "named_profile",
