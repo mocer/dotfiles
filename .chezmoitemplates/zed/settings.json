@@ -101,6 +101,13 @@
     "shell": {
       "program": {{ $nuPaths.nu | toJson }},
     },
+{{- if eq .chezmoi.os "windows" }}
+    // Zed's sandbox for the agent terminal runs with LOCALAPPDATA pointing into an
+    // AppContainer profile directory, so mise looks for its data there, finds no
+    // tool and tries to install all of them (access denied). Pin the real data
+    // directory, the same one the shims use outside the sandbox.
+    "env": { "MISE_DATA_DIR": {{ joinPath (env "LOCALAPPDATA") "mise" | toJson }} },
+{{- end }}
   },
   "outline_panel": {
     "dock": "left",
