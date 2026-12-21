@@ -8,10 +8,12 @@ name  = "Your Name"                         # required
 email = "you@example.com"                   # required
 # Sign commits with an SSH key. Both lines go together: allowed_signers is required
 # when signing_key is set. Leave both out to not sign.
-signing_key     = "ssh/id_ed25519.pub"      # public key: copied to ~/.ssh
-allowed_signers = "ssh/allowed_signers"     # copied to ~/.ssh
+signing_key     = "ssh/id_ed25519.pub"      # rendered to ~/.ssh/id_signing.pub
+allowed_signers = "ssh/allowed_signers"     # rendered to ~/.ssh/allowed_signers
+# The names in this repository are free; chezmoi renders them to the fixed names above.
 
-# Optional: the public key ssh offers to github.com (default: git.signing_key).
+# Optional: the public key ssh offers to github.com, rendered to ~/.ssh/id_github.pub
+# (default: ~/.ssh/id_signing.pub).
 # [github]
 # key = "ssh/id_ed25519.pub"
 
@@ -20,4 +22,4 @@ allowed_signers = "ssh/allowed_signers"     # copied to ~/.ssh
 # name  = "Your Name"
 # email = "you@posteitaliane.it"
 # user  = "posteitaliane"                   # ssh user of posteitaliane.ghe.com
-# key   = "ssh/id_ed25519_work.pub"         # public key for posteitaliane.ghe.com
+# key   = "ssh/id_ed25519_work.pub"         # rendered to ~/.ssh/id_poste.pub (posteitaliane.ghe.com)

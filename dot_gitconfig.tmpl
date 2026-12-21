@@ -8,7 +8,7 @@
 	name = {{ $git.name }}
 	email = {{ $git.email }}
 {{- if $key }}
-	signingkey = ~/.ssh/{{ base $key }}
+	signingkey = ~/.ssh/id_signing.pub
 
 # Force Git to use SSH instead of GPG for signing
 [gpg]
@@ -16,7 +16,7 @@
 
 # REQUIRED: Tell Git where your allowed_signers file is
 [gpg "ssh"]
-	allowedSignersFile = ~/.ssh/{{ base (get $git "allowed_signers") }}
+	allowedSignersFile = ~/.ssh/allowed_signers
 {{- if eq .chezmoi.os "windows" }}
 	# Windows OpenSSH, not the one bundled with Git for Windows: KeePassXC loads the keys
 	# into the ssh-agent service of Windows. Same reason for core.sshCommand below.

@@ -28,6 +28,20 @@ claude-code-with-bedrock
 .config/mise/conf.d/mobile.toml
 {{ end -}}
 
+# Public keys rendered from the identity repository (private_dot_ssh/*.tmpl). The
+# optional ones are ignored here, not emptied by their template.
+{{- $id := includeTemplate "identity" . | fromJson }}
+{{ if not (get $id.git "signing_key") -}}
+.ssh/id_signing.pub
+.ssh/allowed_signers
+{{ end -}}
+{{ if not (get (get $id "github" | default dict) "key") -}}
+.ssh/id_github.pub
+{{ end -}}
+{{ if not $poste -}}
+.ssh/id_poste.pub
+{{ end -}}
+
 {{ if eq $role "node" -}}
 # Headless node: no agent stack, no GUI applications, no Rust or Python toolchain.
 # The tools of a node are the whitelist in .config/mise/conf.d/node.toml. .profile stays:

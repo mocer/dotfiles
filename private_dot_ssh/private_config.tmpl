@@ -1,6 +1,12 @@
 {{- $role := includeTemplate "role" . -}}
 {{- $id := includeTemplate "identity" . | fromJson -}}
-{{- $ghKey := get (get $id "github" | default dict) "key" | default (get $id.git "signing_key") -}}
+{{- /* id_github.pub when github.key is set, else id_signing.pub; neither when there is no signing key either. */ -}}
+{{- $ghKey := ""  -}}
+{{- if get (get $id "github" | default dict) "key" -}}
+{{-   $ghKey = "id_github.pub" -}}
+{{- else if get $id.git "signing_key" -}}
+{{-   $ghKey = "id_signing.pub" -}}
+{{- end -}}
 {{- /* A node has no private key: ssh asks the agent forwarded by `ssh -A`, same IdentityFile lines. */ -}}
 # Managed by chezmoi. Private keys live in KeePassXC (SSH Agent);
 # IdentityFile points to the public key so ssh asks the agent for that key only.
@@ -16,7 +22,7 @@ Host github.com
     HostName github.com
     User git
 {{- if $ghKey }}
-    IdentityFile ~/.ssh/{{ base $ghKey }}
+    IdentityFile ~/.ssh/{{ $ghKey }}
 {{- end }}
     IdentitiesOnly yes
 {{- if has "poste" .profiles }}
@@ -25,6 +31,6 @@ Host github.com
 Host posteitaliane.ghe.com
     HostName posteitaliane.ghe.com
     User {{ $id.poste.user }}
-    IdentityFile ~/.ssh/{{ base $id.poste.key }}
+    IdentityFile ~/.ssh/id_poste.pub
     IdentitiesOnly yes
 {{- end }}

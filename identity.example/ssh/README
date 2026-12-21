@@ -1,2 +1,5 @@
 Public keys and allowed_signers of your identity go here (the files named in
 identity.toml). Public data only: never a private key.
+
+You can name the files as you like. chezmoi renders them into fixed names in
+~/.ssh: id_signing.pub, id_github.pub, id_poste.pub and allowed_signers.
