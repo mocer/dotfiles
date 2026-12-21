@@ -14,7 +14,8 @@
   word (`just upgrade *` does not cover `just upgrade-nu`), and rules match the
   command text only (`git -C . push` is not caught): a prompt, not a sandbox.
 
-  mcp__nushell__evaluate: "allow" on macOS only. There the Nushell MCP server runs
+  mcp__nushell__evaluate, list_commands and command_help (the three tools of the
+  server): "allow" on macOS only. There the Nushell MCP server runs
   inside the kernel sandbox (nono: dev-frontier for Claude, no access to home
   secrets, network through the proxy allowlist), mcp.nu refuses to start outside
   it, whichever client launched it, and the entry starts `nu --mcp` with an empty
@@ -23,6 +24,12 @@
   per call would add friction without a boundary. Linux asks: its sandbox is not
   verified yet. Windows asks: no sandbox. Keep this in step with mcp.nu and the
   Zed entry.
+
+  Bash asks on macOS and Linux: shell work goes through mcp__nushell__evaluate (see
+  CLAUDE.md), so Bash is the escape hatch and every call needs approval. It is `ask`,
+  not `deny`: a deny rule cannot be approved. Verified in auto mode: an explicit ask
+  rule still shows the confirmation card. Not on Windows: there is no Nushell MCP
+  server there, so a `claude` run by hand would ask for every command.
 
   Rendered only when all ARNs exist (see .chezmoiignore). Every string goes
   through toJson so Windows paths and special characters are escaped correctly.
@@ -48,12 +55,19 @@
   "permissions": {
 {{- if eq .chezmoi.os "darwin" }}
     "allow": [
-      {{ "mcp__nushell__evaluate" | toJson }}
+      {{ "mcp__nushell__evaluate" | toJson }},
+      {{ "mcp__nushell__list_commands" | toJson }},
+      {{ "mcp__nushell__command_help" | toJson }}
     ],
 {{- end }}
     "ask": [
+{{- if ne .chezmoi.os "windows" }}
+      {{ "Bash" | toJson }},
+{{- end }}
 {{- if ne .chezmoi.os "darwin" }}
       {{ "mcp__nushell__evaluate" | toJson }},
+      {{ "mcp__nushell__list_commands" | toJson }},
+      {{ "mcp__nushell__command_help" | toJson }},
 {{- end }}
       {{ "Bash(just upgrade *)" | toJson }},
       {{ "Bash(just upgrade-nu *)" | toJson }},

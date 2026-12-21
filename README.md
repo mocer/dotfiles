@@ -359,7 +359,7 @@ Two sandboxes exist, on purpose, for two different agents:
 | Network | the profile's proxy allowlist | blocked until you approve a host (once, for the thread, always) or all hosts; Unix sockets blocked |
 | Not covered | nothing the profile does not grant | MCP servers, external agents (`Claude (nono)`), and the file tools (`edit_file`, `write_file`, `delete_path`) |
 
-The Zed sandbox does not restrict reads: the guard of the native agent is the confirmation of each command (`agent.tool_permissions.default = "confirm"` in the template, so the agent asks and never runs a command silently or fails closed). The only exception is `mcp:nushell:evaluate`, allowed because the server runs inside nono (`dev-tools`) and Zed's sandbox does not cover MCP tools; it is rendered only when the Nushell MCP server is. Edits and writes inside the project do not ask even with `confirm`.
+The Zed sandbox does not restrict reads: the guard of the native agent is the confirmation of each command (`agent.tool_permissions.default = "confirm"` in the template, so the agent asks and never runs a command silently or fails closed). The only exception, on macOS only and only when the Nushell MCP server is rendered, is its three tools (`mcp:nushell:evaluate`, `list_commands`, `command_help`): allowed because the server runs inside nono (`dev-tools`) and Zed's sandbox does not cover MCP tools. On Linux they ask, like the rule in `~/.claude/settings.json`, until nono is verified on a real Linux client. Edits and writes inside the project do not ask even with `confirm`.
 
 Rules of use for the native agent (the escape hatch for web research and the like):
 - Approve network access per host, with "only this time" or "this thread".
@@ -375,6 +375,14 @@ Rules of use for the native agent (the escape hatch for web research and the lik
   command text: they are a prompt, not a sandbox. The exception is
   `mcp__nushell__evaluate`: allowed on macOS (it runs inside the sandbox, and
   `mcp.nu` never starts outside it), asked on Linux and Windows.
+- Shell work goes through the Nushell MCP tool, not Bash. On macOS and Linux Claude's
+  copy of the server runs inside `dev-frontier`, so `mcp__nushell__evaluate` is as
+  confined as Bash; `CLAUDE.md` tells the agent to use it for shell work and the
+  built-in Read, Grep and Glob tools for reading and searching. `settings.json` puts
+  `Bash` in `ask` (not `deny`, which cannot be approved), so Bash stays available as
+  an escape hatch that always asks (verified in auto mode: the confirmation card
+  appears). On Linux `evaluate` asks too (the sandbox is not
+  verified there yet). Windows has neither the server nor the rule.
 - `CLAUDE.md` also has a short section telling the agent it runs in a kernel
   sandbox: a denial is expected and reported, never worked around, and the
   Nushell MCP tool is the preferred way to explore structured data.
@@ -785,10 +793,14 @@ Found by the tests (macOS, nono 0.82.0):
   `/private/var/run/com.apple.launchd.*` is denied explicitly. Commits signed by
   the agent therefore fail: use `git -c commit.gpgsign=false commit`, or commit
   yourself. Linux: Landlock does not mediate pathname sockets (TODO).
-- **Whole `cargo clean` fails in the sandbox**: it deletes the target directory
-  itself, and the sandbox cannot recreate it (its parent `~/.cache` is not
-  writable). The launcher recreates the directories at the next start;
-  `cargo clean -p <crate>` works.
+- **`cargo clean` needs the per-project target.** The launcher sets
+  `CARGO_TARGET_DIR` to a per-project subdirectory of the granted
+  `~/.cache/cargo-target-agent` (`<project>-<hash>`), so a whole `cargo clean`
+  works: Cargo deletes that subdirectory and recreates it in the granted parent.
+  It fails with `Operation not permitted` only when Cargo is pointed at a target
+  whose parent is not writable: the granted directory itself, or a
+  `--target-dir` outside it. The agent builds in release only, so
+  `cargo clean -p <crate>` removes nothing without `--release`.
 - **`nono why --self` fails inside the sandbox in `private` mode.** nono accepts a
   capability file only under its temp roots (`TMPDIR`, `/tmp`, `/var/folders`), and
   the agent's `TMPDIR` is `agent-tmp` while the file is in `~/.cache/nono-run/<pid>`:

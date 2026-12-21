@@ -133,10 +133,12 @@
 {{- /* Zed's own sandbox covers only the native agent's terminal and fetch tools, and Zed asks before a command or a new network host: that confirmation is the guard of this agent, so the default stays "confirm" (never fail closed, never silent). No always_allow patterns, no sandbox_permissions: an "always" approval written by the UI shows in chezmoi diff. */}}
     "tool_permissions": {
       "default": "confirm",
-{{- if $mcpOn }}
-{{- /* Allowed because the server runs inside nono (profile dev-tools); Zed's sandbox does not cover MCP tools. The name is mcp:<context_servers key>:<tool>. */}}
+{{- if and $mcpOn (eq .chezmoi.os "darwin") }}
+{{- /* macOS only, same rule as ~/.claude/settings.json: the server runs inside nono (profile dev-tools) and Zed's sandbox does not cover MCP tools, so its three tools are allowed. On Linux nono is not verified yet: no tools entry, the global "confirm" applies. The name is mcp:<context_servers key>:<tool>. */}}
       "tools": {
         "mcp:nushell:evaluate": { "default": "allow" },
+        "mcp:nushell:list_commands": { "default": "allow" },
+        "mcp:nushell:command_help": { "default": "allow" },
       },
 {{- end }}
     },
