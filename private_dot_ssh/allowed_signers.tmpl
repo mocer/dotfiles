@@ -1,0 +1,3 @@
+{{- /* Rendered from the identity repository (git.allowed_signers). Ignored in .chezmoiignore when signing is off. include fails when the file is missing. */ -}}
+{{- $id := includeTemplate "identity" . | fromJson -}}
+{{- include (joinPath $id.dir (get $id.git "allowed_signers")) -}}

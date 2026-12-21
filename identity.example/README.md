@@ -12,6 +12,25 @@ SSH keys live in a small repository of your own, which chezmoi reads from
 - `identity.example/` here is the template: copy `identity.toml` and `ssh/` to the root
   of your repository and fill them in (see the comments in `identity.toml`).
 
+## What chezmoi does with it
+
+chezmoi renders the public keys and `allowed_signers` from this repository into fixed
+files in `~/.ssh` (source templates in `private_dot_ssh/`, no external download):
+
+| In `identity.toml`        | Rendered to              | Only when                    |
+|---------------------------|--------------------------|------------------------------|
+| `git.allowed_signers`     | `~/.ssh/allowed_signers` | `git.signing_key` is set     |
+| `git.signing_key`         | `~/.ssh/id_signing.pub`  | `git.signing_key` is set     |
+| `github.key`              | `~/.ssh/id_github.pub`   | `github.key` is set          |
+| `poste.key`               | `~/.ssh/id_poste.pub`    | the `poste` profile is on    |
+
+- Without `github.key`, ssh offers `id_signing.pub` to github.com.
+- The files in your repository keep their names: there is nothing to rename or migrate.
+- A file named in `identity.toml` that does not exist makes chezmoi stop with an error.
+- Public keys deployed earlier under their original names stay in `~/.ssh`, unmanaged.
+  Once Git signing and ssh work with the new files, remove the obsolete ones by hand.
+  chezmoi does not delete them.
+
 ## Clone it on a new machine
 
 The identity must be there **before** `chezmoi init`, which checks it.

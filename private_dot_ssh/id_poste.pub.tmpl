@@ -1,0 +1,3 @@
+{{- /* Rendered from the identity repository (poste.key). Ignored in .chezmoiignore without the poste profile. include fails when the file is missing. */ -}}
+{{- $id := includeTemplate "identity" . | fromJson -}}
+{{- include (joinPath $id.dir $id.poste.key) -}}

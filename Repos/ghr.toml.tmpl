@@ -6,14 +6,14 @@
 "user.name" = {{ $git.name | quote }}
 "user.email" = {{ $git.email | quote }}
 {{- if $key }}
-"user.signingkey" = "~/.ssh/{{ base $key }}"
+"user.signingkey" = "~/.ssh/id_signing.pub"
 {{- end }}
 {{- if has "poste" .profiles }}
 
 [profiles.posteitaliane]
 "user.name" = {{ $id.poste.name | quote }}
 "user.email" = {{ $id.poste.email | quote }}
-"user.signingkey" = "~/.ssh/{{ base $id.poste.key }}"
+"user.signingkey" = "~/.ssh/id_poste.pub"
 
 {{- /* The rule for the work host comes first: ghr takes the first rule that matches. */}}
 
