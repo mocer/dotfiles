@@ -165,16 +165,16 @@ chezmoi apply
 
 When it ends, open a new terminal, go to `<clone>` and run `just doctor`: every line should be `ok`.
 
-**Profile `poste`: check Claude.** The dotfiles install no separate Claude Code command. Zed runs Claude Code as the Claude Agent and takes its Bedrock settings from `~/.claude/settings.json`, which chezmoi rendered from your ARNs.
+**Profile `poste`: check the Zed agent.** On Windows Zed uses its own agent on the native Amazon Bedrock provider: there is no Claude Code entry in Zed, because Windows has no nono sandbox. chezmoi renders the provider (`language_models.bedrock`) and the default model (Sonnet) in Zed's `settings.json` from your ARNs, the region and the AWS profile `claude-code`.
 
-1. In Zed, open the Agent Panel, start a new Claude Agent thread and send a short message. An answer means the credential helper, Bedrock and the inference profile ARNs work together.
-2. Optional: pick a Bedrock model in the Agent Panel to test Zed's native Bedrock provider, which uses the same AWS profile.
-3. If you also run Claude Code in a terminal, `/status` shows the resolved region.
-4. In a new Claude Agent thread ask which skills and instructions it sees. It must name `nushell` and `nushell-local`; if it does not, run `just doctor`.
+1. In a PowerShell started the way Zed is started, run `aws sts get-caller-identity --profile claude-code`. It must print your account; the company helper may ask you to sign in first.
+2. In Zed, open the Agent Panel and send a short message with the default model (Sonnet). An answer means the credential helper, Bedrock and the inference profile ARN work together.
+3. Pick Opus and Haiku in the model list and send a message with each.
+4. Zed does not enable tools for custom inference profile ARNs: the agent can chat and answer, but may not be able to run commands or edit files. This is a limit of the native provider, not of the dotfiles.
 
-If the thread cannot authenticate, see the `poste` entries of the troubleshooting section. The credential modes `renew` and `static` (`AGENT_RUN_CREDENTIALS`, README "Credential renewal") belong to the agent launcher, which Windows does not have: `claude-acp` uses `awsAuthRefresh` directly.
+If the thread cannot authenticate, see the `poste` entries of the troubleshooting section. The credential modes `renew` and `static` (`AGENT_RUN_CREDENTIALS`, README "Credential renewal") belong to the agent launcher, which Windows does not have: Zed's agent gets its credentials from the AWS profile `claude-code`, whose `credential_process` runs the company helper.
 
-On Windows `claude-acp` is the only Claude entry and it runs without a sandbox: there is no nono here (WSL2 later), and without this entry profile `poste` would have no Claude. For the same reason `mcp__nushell__evaluate` asks before each call, and `mcp.nu` has no sandbox guard.
+On Windows there is no Claude Code entry and no Nushell MCP server: both would run without a sandbox, and there is no nono here (WSL2 later). `nushell_mcp = true` is ignored and `just doctor` says so.
 
 ## After the apply
 
@@ -205,8 +205,8 @@ App Installer is pinned, so the upgrade skips it. The Microsoft Store updates it
 
 **A program is not upgraded.** `system_upgrade` upgrades only what winget installed: it does not pass `--include-unknown`, on purpose, so software winget did not install is left alone.
 
-**`poste`: Claude Agent in Zed (or Claude Code) fails to authenticate.**
-- The company session expired. Run the helper once, the same command `awsAuthRefresh` runs, without printing its output: `& "$HOME\claude-code-with-bedrock\credential-process.exe" --profile claude-code | Out-Null`. Complete the sign-in it asks for, then start a new thread.
+**`poste`: the Zed agent (or Claude Code in a terminal) fails to authenticate.**
+- The company session expired. Run the helper once, the same command `credential_process` runs, without printing its output: `& "$HOME\claude-code-with-bedrock\credential-process.exe" --profile claude-code | Out-Null`. Complete the sign-in it asks for, then start a new thread.
 - The helper is missing or misnamed. The templates call exactly `%USERPROFILE%\claude-code-with-bedrock\credential-process.exe`; rename the file from the package if needed (step 5).
 - Wrong region: `AWS_REGION` in `~/.claude/settings.json` comes from `.chezmoidata/bedrock.toml` and must be the region of your inference profile ARNs. Claude Code uses `AWS_REGION` first ([Claude Code on Amazon Bedrock](https://code.claude.com/docs/en/amazon-bedrock)).
 - The model resolves to a built-in or global profile instead of your ARN. This happens when an ARN is empty: the Bedrock files are not rendered, and Claude Code falls back to its default model IDs. Run `chezmoi init --source <clone> --prompt`, enter the three ARNs, then `chezmoi apply`.

@@ -86,7 +86,7 @@ configuration.
 
 | Profile  | Role     | Adds                                                        |
 | -------- | -------- | ----------------------------------------------------------- |
-| `poste`  | client   | work tools (`conf.d/poste.toml`: `kcli`, OpenShift `oc`), AWS config and Claude Code on Amazon Bedrock (Zed agent `Claude (nono)` on macOS and Linux, `claude-acp` on Windows), Bedrock and GitHub Enterprise Copilot in Zed, the encrypted `claude-code-with-bedrock` config, the agent instructions (`~/.claude/CLAUDE.md`), its permissions and its skills |
+| `poste`  | client   | work tools (`conf.d/poste.toml`: `kcli`, OpenShift `oc`), AWS config and Claude Code on Amazon Bedrock (Zed agent `Claude (nono)` on macOS and Linux; Zed's own agent on Windows), Bedrock and GitHub Enterprise Copilot in Zed, the encrypted `claude-code-with-bedrock` config, the agent instructions (`~/.claude/CLAUDE.md`), its permissions and its skills |
 | `mobile` | client   | `conf.d/mobile.toml` (`cargo-ndk`, Java Temurin 21) and the Rust mobile targets (`rustup target add`) |
 | `syncthing` | node  | choice only for now; its content comes in a later commit    |
 | `llm-node`  | node  | choice only for now; its content comes in a later commit    |
@@ -346,7 +346,7 @@ you get depends on the OS:
 | OS            | Entry            | Runs                                                   |
 | ------------- | ---------------- | ------------------------------------------------------ |
 | macOS, Linux  | `Claude (nono)`  | the adapter inside nono, profile `dev-frontier`; no `claude-acp` entry (it would run unsandboxed) |
-| Windows       | `claude-acp`     | the registry adapter, no sandbox (there is no nono)    |
+| Windows       | none             | no Claude Code in Zed (there is no nono): Zed's own agent on the native Bedrock provider, same ARNs, region and profile; no MCP server |
 
 
 - `CLAUDE.md`: toolkit, rules and boundaries (what it never runs unasked).
@@ -553,7 +553,7 @@ environment, and the AWS SDK then prefers that profile over static keys. The
 sandbox cannot read `~/.aws`, so the launcher also sets `AWS_CONFIG_FILE` to
 `~/.config/nono/aws-config` (secret-free; the profile of the same name has a
 `credential_process` that only prints the variables above) and
-`AWS_SHARED_CREDENTIALS_FILE=/dev/null`. `settings.json` and `claude-acp` stay
+`AWS_SHARED_CREDENTIALS_FILE=/dev/null`. `settings.json` stays
 untouched. Claude still tries `awsAuthRefresh` at startup; inside the sandbox
 the helper is not reachable, so that attempt fails harmlessly.
 
@@ -649,9 +649,8 @@ terminal that starts the launcher); nothing else changes.
   `github:agentclientprotocol/claude-agent-acp`, pinned to the version of the
   registry entry (it ships the same `claude` binary; the binaries are identical to
   Zed's cache), with a stable link `~/.local/bin/claude-agent-acp`. Bump the pin
-  together with Zed's registry version. There is no `claude-acp` entry on macOS and
-  Linux; on Windows `claude-acp` stays, unsandboxed, because without it profile
-  `poste` would have no Claude there.
+  together with Zed's registry version. There is no `claude-acp` entry on any OS: on
+  Windows (no nono) Zed's own agent uses the native Bedrock provider instead.
 - `context_servers.nushell` (the Nushell MCP server, `nushell_mcp`) starts through
   the launcher with `dev-tools`: no network. Zed hands its context servers to the
   ACP agent, which starts them itself, so Claude's copy of the server runs inside
@@ -744,8 +743,8 @@ Found by the tests (macOS, nono 0.82.0):
 - **`~/.claude` is read-write in `dev-frontier`**: the agent can change
   `settings.json` (hooks, env), `CLAUDE.md` and skills, which Claude Code runs
   or follows outside the sandbox later. `agent-audit` reports drift against
-  chezmoi, but only for files chezmoi manages. On macOS and Linux no unsandboxed
-  Claude reads `~/.claude` from Zed anymore (there is no `claude-acp` entry), but a
+  chezmoi, but only for files chezmoi manages. On no OS does an unsandboxed
+  Claude read `~/.claude` from Zed anymore (there is no `claude-acp` entry), but a
   `claude` started by hand in a terminal still does.
 - **The mise cache is a persistence channel.** `~/.cache/mise` (macOS:
   `~/Library/Caches/mise`) is read-write and also used by your own mise;

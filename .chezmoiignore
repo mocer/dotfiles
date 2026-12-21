@@ -75,6 +75,8 @@ AppData
 .config/gh
 .config/mpv
 .config/nono
+# The Nushell MCP server is never on Windows (no nono): mcp.nu would be unused
+AppData/Roaming/nushell/mcp.nu
 {{ end -}}
 
 # Repository-only files

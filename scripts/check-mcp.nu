@@ -8,11 +8,11 @@
 # .chezmoitemplates/zed/settings.json) and through the launcher, because mcp.nu
 # refuses to start outside a nono sandbox. Run it from a repository under the
 # repositories root (the launcher grants the working directory).
-# macOS and Linux only: Windows has no nono and no guard.
+# macOS and Linux only: the server is never configured on Windows (no nono).
 
 def main []: nothing -> nothing {
     if $nu.os-info.name == "windows" {
-        print -e "check-mcp: skipped on Windows (no sandbox, server started directly)"
+        print -e "check-mcp: skipped on Windows (no nono: the server is never configured there)"
         return
     }
 

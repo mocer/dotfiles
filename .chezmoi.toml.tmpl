@@ -8,7 +8,7 @@
 {{- /*
   Prompt texts are the keys of the non-interactive flags (--promptChoice Role=...,
   --promptMultichoice Profiles=...): keep them short and stable.
-  No default for the role: a missing or invalid answer stops init (templates/validate).
+  No default for the role: a missing or invalid answer stops init (.chezmoitemplates/validate).
 */ -}}
 {{- /* The stored role and profiles are the default of a prompt asked again (init --prompt): Enter keeps them. */ -}}
 {{- $storedRole := get . "role" | default "" -}}
@@ -44,6 +44,8 @@
 {{- $defaults := include (joinPath .chezmoi.sourceDir ".chezmoidata.toml") | fromToml -}}
 {{- $bedrockDefaults := (include (joinPath .chezmoi.sourceDir ".chezmoidata" "bedrock.toml") | fromToml).bedrock -}}
 {{- $hwdec    := dict "darwin" "videotoolbox" "linux" "vaapi" "windows" "d3d11va" -}}
+{{- /* the fallback of an OS not listed above is the default of .chezmoidata/mpv.toml (the merged .mpv would already hold a stored value) */ -}}
+{{- $mpvFallback := (include (joinPath .chezmoi.sourceDir ".chezmoidata" "mpv.toml") | fromToml).mpv.hardware_decoding -}}
 sourceDir  = {{ .chezmoi.sourceDir | quote }}
 encryption = "age"
 
@@ -94,7 +96,7 @@ profiles = [{{ range $i, $p := $profiles }}{{ if $i }}, {{ end }}{{ $p | quote }
 
 [data.mpv]
 {{- /* a stored value other than the per-OS value below is kept */}}
-{{- $mpvOs := get $hwdec .chezmoi.os | default "auto" }}
+{{- $mpvOs := get $hwdec .chezmoi.os | default $mpvFallback }}
 {{- $mpvStored := get (get . "mpv" | default dict) "hardware_decoding" }}
 hardware_decoding = {{ ternary $mpvStored $mpvOs (and (ne $mpvStored "") (ne $mpvStored $mpvOs)) | quote }}
 {{- if $poste }}

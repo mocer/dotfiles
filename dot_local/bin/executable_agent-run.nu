@@ -288,7 +288,7 @@ def creds-script [...args: string]: nothing -> string {
 # sandbox cannot read ~/.aws. A secret-free config of the same profile name
 # (chezmoi: dot_config/nono/aws-config.tmpl) feeds that profile from the
 # environment (static) or from AGENT_AWS_CREDENTIALS_FILE (renew), so
-# settings.json and claude-acp stay untouched.
+# settings.json stays untouched.
 def --env use-sandbox-aws-config [region: string]: nothing -> nothing {
     let aws_config = ($nu.home-dir | path join ".config" "nono" "aws-config")
     if not ($aws_config | path exists) {

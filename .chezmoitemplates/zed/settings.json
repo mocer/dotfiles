@@ -20,8 +20,10 @@
     github:agentclientprotocol/claude-agent-acp (stable link in ~/.local/bin, same
     version as the registry entry of claude-acp). There is no claude-acp entry here:
     it would run Claude Code without sandbox.
-  - Windows: only claude-acp (registry). There is no nono, and without it profile
-    poste would have no Claude.
+  - Windows: no Claude entry and no MCP server. There is no nono, so Claude Code
+    would run unsandboxed; Windows uses Zed's own agent on the native Bedrock
+    provider (language_models.bedrock and agent.default_model below: the same ARNs,
+    region and profile, default model sonnet).
 
   Zed hands its context servers to the ACP agent, which starts them itself. So
   Claude's Nushell MCP server runs INSIDE dev-frontier: the launcher sees
@@ -45,17 +47,9 @@
 // command palette (cmd-shift-p / ctrl-shift-p)
 
 {
-{{- if $bedrock }}
+{{- if and $bedrock (ne .chezmoi.os "windows") }}
   // Claude Code through ACP: reads ~/.claude/settings.json (Bedrock + ARNs).
   "agent_servers": {
-{{- if eq .chezmoi.os "windows" }}
-    "claude-acp": {
-      "default_config_options": {
-        "model": {{ $b.default_model | toJson }}
-      },
-      "type": "registry",
-    },
-{{- else }}
     // Claude Code adapter inside the nono sandbox. The launcher refreshes the
     // Bedrock credentials outside it and passes them in; the Bedrock settings come
     // from ~/.claude/settings.json.
@@ -70,7 +64,6 @@
         "model": {{ $b.default_model | toJson }}
       },
     },
-{{- end }}
   },
 {{- end }}
 {{- if $poste }}
