@@ -25,11 +25,19 @@
   verified yet. Windows asks: no sandbox. Keep this in step with mcp.nu and the
   Zed entry.
 
-  Bash asks on macOS and Linux: shell work goes through mcp__nushell__evaluate (see
-  CLAUDE.md), so Bash is the escape hatch and every call needs approval. It is `ask`,
-  not `deny`: a deny rule cannot be approved. Verified in auto mode: an explicit ask
-  rule still shows the confirmation card. Not on Windows: there is no Nushell MCP
-  server there, so a `claude` run by hand would ask for every command.
+    Bash permissions vary by OS:
+  - macOS: nono provides the sandbox boundary. Bash follows Claude Code's
+    permission mode unless an explicit rule applies. In auto mode, commands
+    may run without confirmation. State-changing commands listed below
+    still require approval.
+  - Linux: every Bash call requires approval until the nono sandbox has
+    been verified. The explicit "ask" rule applies even in auto mode.
+  - Windows: no blanket Bash restriction. There is no Nushell MCP server
+    or nono sandbox, so commands follow Claude Code's permission mode.
+
+  Shell work should normally go through mcp__nushell__evaluate (see CLAUDE.md).
+  Bash remains the fallback. Permission prompts are not a security boundary:
+  nono enforces filesystem and network restrictions independently.
 
   Rendered only when all ARNs exist (see .chezmoiignore). Every string goes
   through toJson so Windows paths and special characters are escaped correctly.
@@ -61,7 +69,7 @@
     ],
 {{- end }}
     "ask": [
-{{- if ne .chezmoi.os "windows" }}
+{{- if eq .chezmoi.os "linux" }}
       {{ "Bash" | toJson }},
 {{- end }}
 {{- if ne .chezmoi.os "darwin" }}
