@@ -1,0 +1,18 @@
+{{- /*
+  Whether the Nushell MCP server is on for the agent in Zed: "true" or "false".
+  Usage: {{ if eq (includeTemplate "nushell-mcp" .) "true" }}
+  One place computes it; readers never use the raw key `nushell_mcp`.
+    macOS, Linux  on by default (the server runs inside nono); `nushell_mcp = false`
+                  under [data] in chezmoi.toml turns it off.
+    Windows       never on: there is no nono, so the agent would get an unsandboxed
+                  shell. A `nushell_mcp = true` there is ignored; `just doctor` says so.
+  There is deliberately no default in .chezmoidata.toml: a key that always exists would
+  make "unset" and "false" the same. A headless node has no Zed, nothing reads this there.
+*/ -}}
+{{- if eq .chezmoi.os "windows" -}}
+false
+{{- else if hasKey . "nushell_mcp" -}}
+{{ .nushell_mcp }}
+{{- else -}}
+true
+{{- end -}}

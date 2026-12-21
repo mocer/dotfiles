@@ -28,20 +28,24 @@ upgrade:
 
 # Move Nushell to <version>; restores the previous version if any check fails.
 upgrade-nu version:
-    nu scripts/upgrade-nu.nu {{version}}
+    nu scripts/upgrade-nu.nu {{ version }}
 
 # Write a Markdown report of `nu --ide-check` diagnostics (scripts and rendered config, or the given paths).
 nu-lint *paths:
-    nu scripts/nu-lint.nu {{paths}}
+    nu scripts/nu-lint.nu {{ paths }}
 
 # Remove the temporary files nono left behind in ~/.cache/agent-tmp and ~/.cache/nono-run; --caches adds the agent caches (sccache, target, CARGO_HOME) (dry run; add --apply to delete; refuses while nono runs) (macOS, Linux).
 agent-clean *flags:
-    nu scripts/agent-clean.nu {{flags}}
+    nu scripts/agent-clean.nu {{ flags }}
 
 # Check what nono leaves behind after each way a run can end; run OUTSIDE the sandbox, with Zed closed for --via launcher (macOS, Linux).
 test-nono-tmp *flags:
-    nu scripts/test-nono-tmp.nu {{flags}}
+    nu scripts/test-nono-tmp.nu {{ flags }}
 
-# Regression tests of the agent launcher environment (sccache) and of agent-audit (reviewed baseline); temporary directories only (macOS, Linux).
-test-agent:
-    nu scripts/test-agent.nu
+# Regression tests of the agent launcher environment (sccache) and of agent-audit (reviewed baseline); temporary directories only; --only '<regex>' runs the cases whose name matches (macOS, Linux).
+test-agent *flags:
+    nu scripts/test-agent.nu {{ flags }}
+
+# Build tools/agent-guard and install ~/.local/bin/agent-guard (what the chezmoi script does; macOS, Linux).
+agent-guard:
+    nu scripts/agent-guard.nu --strict

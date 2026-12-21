@@ -1,0 +1,26 @@
+# Headless node (role = node): the only tools it gets. The other files of this
+# directory are rendered too, so a bump stays in one place, and mise ignores every tool
+# that is not listed here. Rendered on nodes only (.chezmoiignore).
+# Keys are the tool keys of the other files. Nothing that needs a Rust toolchain
+# (cargo: tools, sccache), no Python, no deno, no agent stack (nono, claude-agent-acp,
+# mlxcel).
+
+[settings]
+enable_tools = [
+  "aqua:nushell/nushell",
+  "helix",
+  "just",
+  "jj",
+  "ripgrep",
+  "fd",
+  "bat",
+  "bottom",
+  "sd",
+  "jaq",
+  "xh",
+  "aqua:str4d/rage",
+  "starship",
+  "atuin",
+  "zoxide",
+  "carapace",
+]

@@ -1,0 +1,18 @@
+{{- /*
+  autoload/functions.nu for this machine: the shared file, which must stay plain Nushell
+  (scripts/nu-check.nu and the audit parse it as it is), minus what a headless node does
+  not have. A node has no modules/agent-tools.nu (agent stack), so the line that loads it
+  is dropped there.
+  The removal is a regex (tolerates CRLF), and it is checked: if a non-comment line still
+  mentions agent-tools.nu afterwards (the line was edited, so the pattern no longer
+  matches), the render fails instead of leaving Nushell broken on every node.
+  Used by the three per-OS autoload/functions.nu.tmpl wrappers.
+*/ -}}
+{{- $f := includeTemplate "nushell/autoload/functions.nu" . -}}
+{{- if eq (includeTemplate "role" .) "node" -}}
+{{-   $f = regexReplaceAll "(?m)^use \\.\\./modules/agent-tools\\.nu \\*\\r?\\n" $f "" -}}
+{{-   if regexMatch "(?m)^[^#\\r\\n]*agent-tools\\.nu" $f -}}
+{{-     fail "autoload/functions.nu still loads modules/agent-tools.nu on a node (a headless node has no modules/): update .chezmoitemplates/nushell/functions" -}}
+{{-   end -}}
+{{- end -}}
+{{ $f -}}

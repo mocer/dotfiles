@@ -14,6 +14,12 @@ if [[ ! -x "${mise_bin}" ]]; then
     exit 1
 fi
 
+{{ if eq (includeTemplate "role" .) "node" -}}
+# Pass 1 (blocking), headless node: Nushell only (every later script needs nu). There is
+# no cargo-binstall, gh or sccache on a node: nothing is built there.
+"${mise_bin}" install aqua:nushell/nushell
+
+{{ else -}}
 # Pass 1 (blocking): Nushell, cargo-binstall, gh and sccache. Every later script
 # needs nu, and cargo-binstall must exist before any cargo: tool. gh and sccache are
 # needed before pass 2 (see below). Failure stops chezmoi.
@@ -35,6 +41,7 @@ if gh_bin="$("${mise_bin}" which gh 2>/dev/null)" && [[ -n "${gh_bin}" ]]; then
     fi
 fi
 
+{{ end -}}
 # Pass 2 (non-blocking): everything else, including cargo tools and active
 # profiles. A failure only warns, so links and Nushell init still run.
 if ! "${mise_bin}" install; then

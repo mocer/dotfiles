@@ -4,9 +4,10 @@
 #
 # Checks first (stops if one is missing). Install them by hand (step 1 of
 # docs/install-ubuntu.md):
-#   sudo apt-get install git build-essential curl keepassxc-full
+#   sudo apt-get install git build-essential curl bubblewrap keepassxc-full
 #   - keepassxc-full, not keepassxc-minimal: only the full build has the SSH Agent
 #   - curl: the official mise and rustup scripts need it, the desktop does not ship it
+#   - bubblewrap (bwrap): Zed's own agent sandboxes its terminal and fetch tools with it
 # Then:
 #   1. ssh-agent                 SSH_AUTH_SOCK and ssh-add -l (KeePassXC loads the keys)
 #   2. Applications              Alacritty (apt-get), Zed (official script)
@@ -96,11 +97,12 @@ if [[ "${os_version}" != "26.10" ]]; then
     warn "Ubuntu ${os_version} detected; this script is written and tested for 26.10."
 fi
 
-step "Prerequisites (git, build-essential, curl, keepassxc-full)"
+step "Prerequisites (git, build-essential, curl, bubblewrap, keepassxc-full)"
 need_pkgs=()
 if have git; then skip "git present"; else need_pkgs+=(git); fi
 if have cc; then skip "cc present"; else need_pkgs+=(build-essential); fi
 if have curl; then skip "curl present"; else need_pkgs+=(curl); fi
+if have bwrap; then skip "bwrap present"; else need_pkgs+=(bubblewrap); fi
 if pkg_installed keepassxc-full; then
     skip "KeePassXC present (keepassxc-full, includes the SSH Agent)"
 elif pkg_installed keepassxc-minimal; then

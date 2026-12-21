@@ -1,0 +1,12 @@
+{{- /*
+  One sha256 over the sources of tools/agent-guard (Cargo.toml, Cargo.lock, src/**)
+  and the script that builds them, files in sorted order. Embedded in the
+  run_onchange_ script so it re-runs when the crate changes. Reads the source directory.
+*/ -}}
+{{- $crate := joinPath .chezmoi.sourceDir "tools" "agent-guard" | replace "\\" "/" -}}
+{{- $files := concat (list (printf "%s/Cargo.toml" $crate) (printf "%s/Cargo.lock" $crate)) (glob (printf "%s/src/**/*.rs" $crate)) | sortAlpha -}}
+{{- $all := include (joinPath .chezmoi.sourceDir "scripts" "agent-guard.nu" | replace "\\" "/") | sha256sum -}}
+{{- range $files -}}
+{{-   $all = print $all (include . | sha256sum) -}}
+{{- end -}}
+{{- $all | sha256sum -}}

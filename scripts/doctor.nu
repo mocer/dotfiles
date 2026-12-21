@@ -7,15 +7,29 @@
 const LINKED_TOOLS = ["nu" "deno" "sccache"]
 # Started by agent-run.nu (Zed entry "Claude (nono)"), which starts nono through its
 # link; not installed on Windows.
+const NODE_LINKED_TOOLS = ["nu"]
 const UNIX_LINKED_TOOLS = ["claude-agent-acp" "nono"]
 const NONO_TOOL = "github:nolabs-ai/nono"
 const VENDOR_FILES = ["10-starship.nu" "20-zoxide.nu" "30-atuin.nu" "40-carapace.nu" "90-mise.nu"]
 const NU_TOOL = "aqua:nushell/nushell"
+const SOURCE = path self | path dirname | path dirname
+
+use agent-guard-source.nu [source-hash stamp-path]
 
 def main [--skip-activation] {
     mut results = []
 
-    for cmd in ["mise" "chezmoi" "rustup" "uv" "just" "nu"] {
+    # The role decides what applies: a headless node has no Rust, Python or agent stack.
+    # No role (a machine initialised before roles existed) is a failure, not a guess.
+    let data = (machine-data)
+    let role = ($data | get -o role | default null)
+    $results = ($results | append (check ($role != null) $"role is set \(($role | default 'unset')\)" "chezmoi init"))
+    let node = ($role == "node")
+    let windows = ($nu.os-info.name == "windows")
+    let na_reason = if $node { "headless node" } else { "Windows" }
+
+    let commands = if $node { ["mise" "chezmoi" "just" "nu"] } else { ["mise" "chezmoi" "rustup" "uv" "just" "nu"] }
+    for cmd in $commands {
         $results = ($results | append (check (which $cmd | is-not-empty) $"($cmd) on PATH"))
     }
 
@@ -37,7 +51,7 @@ def main [--skip-activation] {
     $results = ($results | append (check ($missing | is-empty) "no mise tool missing" "mise install"))
 
     let bin_dir = ($nu.home-dir | path join ".local" "bin")
-    let linked = if $nu.os-info.name == "windows" { $LINKED_TOOLS } else { $LINKED_TOOLS | append $UNIX_LINKED_TOOLS }
+    let linked = if $node { $NODE_LINKED_TOOLS } else if $windows { $LINKED_TOOLS } else { $LINKED_TOOLS | append $UNIX_LINKED_TOOLS }
     for tool in $linked {
         $results = ($results | append (check-link $tool $bin_dir))
     }
@@ -48,27 +62,35 @@ def main [--skip-activation] {
     }
 
     # `~/.cargo/bin/rust-analyzer` is a rustup proxy that exists even without the component.
-    let analyzer = (do { ^rust-analyzer --version } | complete)
-    $results = ($results | append (check ($analyzer.exit_code == 0) "rust-analyzer runs" "rustup component add rust-analyzer"))
+    if $node {
+        $results = ($results | append (not-applicable "rust-analyzer" $na_reason))
+    } else {
+        let analyzer = (do { ^rust-analyzer --version } | complete)
+        $results = ($results | append (check ($analyzer.exit_code == 0) "rust-analyzer runs" "rustup component add rust-analyzer"))
+    }
 
     let running = (version | get version)
     let pinned = (open ($nu.home-dir | path join ".config" "mise" "config.toml") | get tools | get $NU_TOOL)
     $results = ($results | append (check ($running == $pinned) $"nu ($running) matches the pin ($pinned)" "just upgrade-nu <version>"))
 
     $results = ($results | append (duplicate-key-warnings))
+    $results = ($results | append (locale-warnings ($data | get -o locale | default "")))
 
     $results = ($results | append (check ($nu.home-dir | path join ".config" "git" "ignore" | path exists) "global Git ignore"))
 
     # Agent sandbox (nono): a warning, not a failure, until it is the default way to run agents.
     # dev-frontier exists only with profile poste, which is also what ~/.claude/CLAUDE.md marks.
     let claude = ($nu.home-dir | path join ".claude")
-    if $nu.os-info.name != "windows" {
+    if $node or $windows {
+        $results = ($results | append (not-applicable "agent stack (nono, launcher, agent-guard, nono profiles)" $na_reason))
+    } else {
         let poste = ($claude | path join "CLAUDE.md" | path exists)
         let profiles = ($nu.home-dir | path join ".config" "nono" "profiles")
         let wanted = (if $poste { ["dev-base" "dev-tools" "dev-local" "dev-frontier"] } else { ["dev-base" "dev-tools" "dev-local"] })
         $results = ($results | append (nono-warnings ($nu.home-dir | path join ".local" "bin" "nono")))
         $results = ($results | append (warn-unless ($nu.home-dir | path join ".local" "bin" "agent-run.nu" | path exists) "agent-run.nu launcher" "chezmoi apply"))
         $results = ($results | append (warn-unless ($nu.home-dir | path join ".local" "bin" "agent-creds.nu" | path exists) "agent-creds.nu (credential helper of the launcher)" "chezmoi apply"))
+        $results = ($results | append (guard-warnings))
         for name in $wanted {
             $results = ($results | append (warn-unless ($profiles | path join $"($name).json" | path exists) $"nono profile ($name)" "chezmoi apply"))
         }
@@ -82,13 +104,27 @@ def main [--skip-activation] {
     # the interactive autoload unless isolated). Only when the guarded mcp.nu, the
     # launcher and nono are all deployed; the check starts the real server.
     let mcp_nu = ($nu.default-config-dir | path join "mcp.nu")
-    if $nu.os-info.name != "windows" and ($mcp_nu | path exists) and ($nu.home-dir | path join ".local" "bin" "nono" | path exists) and ($nu.home-dir | path join ".local" "bin" "agent-run.nu" | path exists) {
+    if $node or $windows {
+        $results = ($results | append (not-applicable "Nushell MCP server" $na_reason))
+        # An explicit nushell_mcp = true is ignored on Windows (no nono: an unsandboxed shell
+        # for the agent): say so, a setting that does nothing must not be silent.
+        if $windows and ($data | get -o nushell_mcp | default false) == true {
+            $results = ($results | append {ok: true, warn: true, label: "nushell_mcp = true in chezmoi.toml is ignored on Windows (no nono: the agent would get an unsandboxed shell): remove it with chezmoi edit-config", hint: ""})
+        }
+    } else if ($mcp_nu | path exists) and ($nu.home-dir | path join ".local" "bin" "nono" | path exists) and ($nu.home-dir | path join ".local" "bin" "agent-run.nu" | path exists) {
         let mcp_check = (do { ^nu scripts/check-mcp.nu } | complete)
         $results = ($results | append (check ($mcp_check.exit_code == 0) "Nushell MCP server exposes only agent-safe commands" "just check-mcp"))
     }
 
+    # Zed's own agent sandboxes its terminal and fetch tools with bwrap on Linux clients.
+    if ($nu.os-info.name == "linux") and not $node {
+        $results = ($results | append (bwrap-warnings))
+    }
+
     # Agent toolkit: only machines of profile poste have ~/.claude/CLAUDE.md.
-    if ($claude | path join "CLAUDE.md" | path exists) {
+    if $node {
+        $results = ($results | append (not-applicable "agent toolkit (~/.claude)" $na_reason))
+    } else if ($claude | path join "CLAUDE.md" | path exists) {
         let skills = ($claude | path join "skills")
         let deprecations = ($skills | path join "nushell-local" "deprecations.md")
         $results = ($results | append (check ($skills | path join "nushell" "SKILL.md" | path exists) "agent skill nushell" "chezmoi apply"))
@@ -104,7 +140,9 @@ def main [--skip-activation] {
     }
 
     for r in $results {
-        if ($r.warn? | default false) {
+        if ($r.na? | default false) {
+            print $"n/a   ($r.label)"
+        } else if ($r.warn? | default false) {
             print $"warn  ($r.label)"
         } else if $r.ok {
             print $"ok    ($r.label)"
@@ -120,6 +158,64 @@ def main [--skip-activation] {
         exit 1
     }
     print "\nAll checks passed."
+}
+
+# The chezmoi data of this machine (role, profiles, locale, ...), or an empty record when
+# chezmoi cannot say. Asks chezmoi, so a custom --config is honoured.
+def machine-data []: nothing -> record {
+    let data = (do { ^chezmoi data --format json } | complete)
+    if $data.exit_code != 0 { return {} }
+    try { $data.stdout | from json } catch { {} }
+}
+
+# A locale set in chezmoi.toml (`locale`) that this system does not have is a warning: the
+# shell would start with LANG, LC_ALL pointing at nothing. Empty means the system's own
+# locale is kept, nothing to check. Linux: `locale -a` (names compared without case and
+# without the dash of the codeset: it_IT.UTF-8 is listed as it_IT.utf8). macOS: the
+# directory of that name under /usr/share/locale. Windows: not applicable (the variables
+# are not set there).
+def locale-warnings [locale: string]: nothing -> list<record> {
+    if ($locale | is-empty) { return [] }
+    let os = $nu.os-info.name
+    if $os == "windows" { return [(not-applicable $"locale ($locale)" "Windows")] }
+    let norm = {|s| $s | str lowercase | str replace --all "-" "" }
+    let present = if $os == "macos" {
+        ["/usr/share/locale" $locale] | path join | path exists
+    } else {
+        let out = (do { ^locale -a } | complete)
+        ($out.exit_code == 0) and (($out.stdout | lines | each {|l| do $norm $l }) | any {|l| $l == (do $norm $locale) })
+    }
+    if $present { [] } else {
+        [{ok: true, warn: true, label: $"locale ($locale) from chezmoi.toml is not installed on this system: install it or change `locale` under [data]", hint: ""}]
+    }
+}
+
+# Zed's agent sandbox on Linux needs a non-setuid `bwrap` on PATH: without it the native
+# agent's terminal and fetch tools run unsandboxed and only Zed's confirmations guard them.
+# A warning, not a failure (an agent session can still be useful).
+def bwrap-warnings []: nothing -> list<record> {
+    let doc = "https://zed.dev/docs/ai/sandboxing"
+    let found = (which bwrap | get -o 0.path)
+    if $found == null {
+        return [{ok: true, warn: true, label: $"bwrap not found on PATH: Zed's agent terminal and fetch run unsandboxed \(install bubblewrap; see ($doc)\)", hint: ""}]
+    }
+    # The link is followed (path expand), then the owner-execute column of the mode string
+    # (`rwsr-xr-x`): `s` (or `S`) there is the setuid bit. Nushell only, no external stat.
+    let mode = (try { ls -lD ($found | path expand) | get mode.0 } catch { "" })
+    if ($mode | str length) < 3 {
+        return [{ok: true, warn: true, label: $"cannot read the mode of bwrap ($found): check it is not setuid-root \(see ($doc)\)", hint: ""}]
+    }
+    let setuid = (($mode | str substring 2..2) in ["s" "S"])
+    if $setuid {
+        [{ok: true, warn: true, label: $"bwrap ($found) is setuid-root, which Zed refuses to run: install a non-setuid Bubblewrap \(see ($doc)\)", hint: ""}]
+    } else {
+        []
+    }
+}
+
+# A check that does not apply on this kind of machine: reported, never missing.
+def not-applicable [what: string, why: string]: nothing -> record {
+    {ok: true, na: true, label: $"($what): not applicable on ($why)", hint: ""}
 }
 
 def check [ok: bool, label: string, hint: string = ""]: nothing -> record {
@@ -180,6 +276,31 @@ def duplicate-key-warnings []: nothing -> list<record> {
         [{ok: true, label: "no tool declared in two mise configuration files", hint: ""}]
     } else {
         [{ok: true, warn: true, label: $"tool declared in more than one file of ~/.config/mise: ($dups | str join '; ')", hint: ""}]
+    }
+}
+
+# agent-guard (built by chezmoi from tools/agent-guard): agent-creds.nu runs the credential
+# helper through it. Without it the helper runs with no limit and is not stopped when the
+# agent ends. The installed version must be the one of the source.
+def guard-warnings []: nothing -> list<record> {
+    let fix = "chezmoi apply, or just agent-guard"
+    let bin = ($nu.home-dir | path join ".local" "bin" "agent-guard")
+    if not ($bin | path exists) {
+        return [(warn-unless false "~/.local/bin/agent-guard (process-group guard of the credential helper)" $fix)]
+    }
+    let wanted = (try { open --raw ($SOURCE | path join "tools" "agent-guard" "Cargo.toml") | from toml | get package.version } catch { null })
+    if $wanted == null { return [] }
+    let running = (do { ^$bin --version } | complete | get stdout | parse --regex 'agent-guard (\S+)' | get -o 0.capture0 | default "unknown")
+    if $running != $wanted {
+        return [{ok: true, warn: true, label: $"agent-guard ($running) does not match the source ($wanted): run ($fix)", hint: ""}]
+    }
+    # The version number does not move when the code does: compare what was built.
+    let stamp = (stamp-path)
+    let built = (try { open --raw $stamp | str trim } catch { "" })
+    if $built != (source-hash $SOURCE) {
+        [{ok: true, warn: true, label: "agent-guard is older than tools/agent-guard: run just agent-guard", hint: ""}]
+    } else {
+        [{ok: true, label: $"agent-guard ($running) matches the source", hint: ""}]
     }
 }
 

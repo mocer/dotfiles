@@ -1,0 +1,96 @@
+{{- /*
+  The only place that validates a machine's answers. Called from .chezmoi.toml.tmpl
+  (at init, with the values just answered) and, through the "role" template, from the
+  first lines of .chezmoiignore (at every apply, diff, managed and verify: a failure
+  there stops chezmoi before it writes anything or runs any script).
+
+  Argument: a dict with
+    role      string, "" when unset
+    profiles  list of strings (may be empty)
+    os        .chezmoi.os
+    home      .chezmoi.homeDir (used only with identity)
+    identity  true to check the personal identity too (optional; init leaves it
+              off at the first call, before the profiles are known)
+  Prints nothing; every violation is a `fail` with the message the user sees.
+
+  Why a fail and not the prompt's own choice list: the --promptChoice and
+  --promptMultichoice flags and an already stored answer are not checked against it.
+
+  Extending: add a section below, in this order (cheapest and most basic first). Keep
+  one message per rule.
+*/ -}}
+{{- $role := .role | default "" -}}
+{{- $profiles := .profiles | default list -}}
+{{- $clientProfiles := list "poste" "mobile" -}}
+{{- $nodeProfiles := list "syncthing" "llm-node" -}}
+
+{{- /* Role */ -}}
+{{- if not $role -}}
+{{-   fail "role is not set: run chezmoi init (choose client or node)" -}}
+{{- end -}}
+{{- if not (has $role (list "client" "node")) -}}
+{{-   fail (printf "role %q is invalid: use client or node" $role) -}}
+{{- end -}}
+{{- if and (eq $role "node") (ne .os "linux") -}}
+{{-   fail "role node is supported on Linux only" -}}
+{{- end -}}
+
+{{- /* Profiles, by role */ -}}
+{{- range $profiles -}}
+{{-   if not (or (has . $clientProfiles) (has . $nodeProfiles)) -}}
+{{-     fail (printf "profile %q is unknown: use poste or mobile (client), syncthing or llm-node (node)" .) -}}
+{{-   end -}}
+{{-   if and (eq $role "node") (has . $clientProfiles) -}}
+{{-     fail "profiles poste and mobile are for clients; a node uses syncthing and llm-node" -}}
+{{-   end -}}
+{{-   if and (eq $role "client") (has . $nodeProfiles) -}}
+{{-     fail "profiles syncthing and llm-node are for nodes" -}}
+{{-   end -}}
+{{- end -}}
+
+{{- /* Data that only a profile uses, kept in the existing config, must not be dropped by a new profile set (init passes the names of the keys it would lose) */ -}}
+{{- $keep := get . "keep" | default list -}}
+{{- if and $keep (not (has "poste" $profiles)) -}}
+{{-   fail (printf "the existing chezmoi.toml has [data.bedrock] (%s) but the profiles have no poste: init would drop these keys. Keep poste, or remove [data.bedrock] on purpose first (chezmoi edit-config), then run chezmoi init again" (join ", " $keep)) -}}
+{{- end -}}
+
+{{- /* Personal identity (both roles: a node needs a git identity too). Skipped at the first call of init, before the profiles are known. */ -}}
+{{- if get . "identity" -}}
+{{-   $dir := joinPath .home ".config" "chezmoi" "identity" -}}
+{{-   $file := joinPath $dir "identity.toml" -}}
+{{-   if not (stat $file) -}}
+{{-     fail (printf "identity file %s not found: clone your personal identity repository there (see identity.example/README.md)" $file) -}}
+{{-   end -}}
+{{-   $id := include $file | fromToml -}}
+{{-   $git := get $id "git" | default dict -}}
+{{-   if not (get $git "name") -}}
+{{-     fail "identity.toml: git.name is required" -}}
+{{-   end -}}
+{{-   if not (get $git "email") -}}
+{{-     fail "identity.toml: git.email is required" -}}
+{{-   end -}}
+{{-   if and (get $git "signing_key") (not (get $git "allowed_signers")) -}}
+{{-     fail "identity.toml: git.allowed_signers is required when git.signing_key is set" -}}
+{{-   end -}}
+{{-   if has "poste" $profiles -}}
+{{-     $poste := get $id "poste" | default dict -}}
+{{-     if not $poste -}}
+{{-       fail "identity.toml: [poste] is required with the poste profile" -}}
+{{-     end -}}
+{{-     range $k := list "name" "email" "user" "key" -}}
+{{-       if not (get $poste $k) -}}
+{{-         fail (printf "identity.toml: poste.%s is required with the poste profile" $k) -}}
+{{-       end -}}
+{{-     end -}}
+{{-   end -}}
+{{- /* every file the identity names must exist in the repository */ -}}
+{{-   $files := list (get $git "signing_key") (get $git "allowed_signers") (get (get $id "github" | default dict) "key") -}}
+{{-   if has "poste" $profiles -}}
+{{-     $files = append $files (get (get $id "poste") "key") -}}
+{{-   end -}}
+{{-   range $f := $files -}}
+{{-     if and $f (not (stat (joinPath $dir $f))) -}}
+{{-       fail (printf "identity.toml: file %s not found in %s" $f $dir) -}}
+{{-     end -}}
+{{-   end -}}
+{{- end -}}

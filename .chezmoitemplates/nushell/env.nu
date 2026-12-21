@@ -55,9 +55,13 @@ $env._ZOXIDE_FZF_CMD = "sk --height 40% --layout=reverse --border rounded"
 {{- if not $win }}
 $env.MANPAGER = "sh -c 'col -bx | bat -l man -p'"
 
+{{- /* Only when `locale` is set (under [data] in chezmoi.toml); otherwise the system's own locale stays. */}}
+{{- if .locale }}
+
 # ── Locale ───────────────────────────────────────────────────────────
 # Same three variables the Fish configuration exported.
 $env.LANG = {{ .locale | toJson }}
 $env.LANGUAGE = {{ .locale | toJson }}
 $env.LC_ALL = {{ .locale | toJson }}
+{{- end }}
 {{- end }}

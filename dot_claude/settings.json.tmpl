@@ -14,7 +14,8 @@
   word (`just upgrade *` does not cover `just upgrade-nu`), and rules match the
   command text only (`git -C . push` is not caught): a prompt, not a sandbox.
 
-  mcp__nushell__evaluate: "allow" on macOS only. There the Nushell MCP server runs
+  mcp__nushell__evaluate, list_commands and command_help (the three tools of the
+  server): "allow" on macOS only. There the Nushell MCP server runs
   inside the kernel sandbox (nono: dev-frontier for Claude, no access to home
   secrets, network through the proxy allowlist), mcp.nu refuses to start outside
   it, whichever client launched it, and the entry starts `nu --mcp` with an empty
@@ -23,6 +24,20 @@
   per call would add friction without a boundary. Linux asks: its sandbox is not
   verified yet. Windows asks: no sandbox. Keep this in step with mcp.nu and the
   Zed entry.
+
+   Bash permissions vary by OS:
+  - macOS: nono provides the sandbox boundary. Bash follows Claude Code's
+    permission mode unless an explicit rule applies. In auto mode, commands
+    may run without confirmation. State-changing commands listed below
+    still require approval.
+  - Linux: every Bash call requires approval until the nono sandbox has
+    been verified. The explicit "ask" rule applies even in auto mode.
+  - Windows: no blanket Bash restriction. There is no Nushell MCP server
+    or nono sandbox, so commands follow Claude Code's permission mode.
+
+  Shell work should normally go through mcp__nushell__evaluate (see CLAUDE.md).
+  Bash remains the fallback. Permission prompts are not a security boundary:
+  nono enforces filesystem and network restrictions independently.
 
   Rendered only when all ARNs exist (see .chezmoiignore). Every string goes
   through toJson so Windows paths and special characters are escaped correctly.
@@ -48,12 +63,19 @@
   "permissions": {
 {{- if eq .chezmoi.os "darwin" }}
     "allow": [
-      {{ "mcp__nushell__evaluate" | toJson }}
+      {{ "mcp__nushell__evaluate" | toJson }},
+      {{ "mcp__nushell__list_commands" | toJson }},
+      {{ "mcp__nushell__command_help" | toJson }}
     ],
 {{- end }}
     "ask": [
+{{- if eq .chezmoi.os "linux" }}
+      {{ "Bash" | toJson }},
+{{- end }}
 {{- if ne .chezmoi.os "darwin" }}
       {{ "mcp__nushell__evaluate" | toJson }},
+      {{ "mcp__nushell__list_commands" | toJson }},
+      {{ "mcp__nushell__command_help" | toJson }},
 {{- end }}
       {{ "Bash(just upgrade *)" | toJson }},
       {{ "Bash(just upgrade-nu *)" | toJson }},

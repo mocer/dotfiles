@@ -8,11 +8,11 @@
   Profile "poste" enables: GitHub Enterprise Copilot, Claude Agent (ACP) and the
   native Bedrock provider. Bedrock blocks are rendered only when all ARNs exist.
 
-  With nushell_mcp (.chezmoidata.toml) the agent also gets a Nushell MCP server
-  (context_servers: stdio, command/args/env at the top level of the entry).
-  On macOS and Linux it starts through agent-run.nu (nono profile dev-tools: dev-base
-  with the network blocked), so it runs inside the kernel sandbox. Windows has no
-  nono: direct start.
+  With the Nushell MCP server on (.chezmoitemplates/nushell-mcp: macOS and Linux by
+  default, never on Windows) the agent also gets it (context_servers: stdio,
+  command/args/env at the top level of the entry). It starts through agent-run.nu
+  (nono profile dev-tools: dev-base with the network blocked), so it runs inside the
+  kernel sandbox.
 
   Which Claude entry on which OS (agent_servers):
   - macOS, Linux: only "Claude (nono)" (type "custom"): the Claude Code adapter
@@ -20,8 +20,10 @@
     github:agentclientprotocol/claude-agent-acp (stable link in ~/.local/bin, same
     version as the registry entry of claude-acp). There is no claude-acp entry here:
     it would run Claude Code without sandbox.
-  - Windows: only claude-acp (registry). There is no nono, and without it profile
-    poste would have no Claude.
+  - Windows: no Claude entry and no MCP server. There is no nono, so Claude Code
+    would run unsandboxed; Windows uses Zed's own agent on the native Bedrock
+    provider (language_models.bedrock and agent.default_model below: the same ARNs,
+    region and profile, default model sonnet).
 
   Zed hands its context servers to the ACP agent, which starts them itself. So
   Claude's Nushell MCP server runs INSIDE dev-frontier: the launcher sees
@@ -38,6 +40,8 @@
 {{- $mcpHome := joinPath .chezmoi.homeDir ".cache" "agent-tmp" "nu-mcp" -}}
 {{- $miseHome := joinPath .chezmoi.homeDir ".local" "share" "mise" -}}
 {{- $bedrock := and $poste (get $b "opus_arn") (get $b "sonnet_arn") (get $b "haiku_arn") -}}
+{{- /* The Nushell MCP server is rendered (context_servers.nushell below, and its tool rule in agent.tool_permissions). */ -}}
+{{- $mcpOn := and $poste (eq (includeTemplate "nushell-mcp" .) "true") -}}
 // Zed settings — managed by chezmoi: edit .chezmoitemplates/zed/settings.json.
 //
 // To see all of Zed's default settings without changing your
@@ -45,17 +49,9 @@
 // command palette (cmd-shift-p / ctrl-shift-p)
 
 {
-{{- if $bedrock }}
+{{- if and $bedrock (ne .chezmoi.os "windows") }}
   // Claude Code through ACP: reads ~/.claude/settings.json (Bedrock + ARNs).
   "agent_servers": {
-{{- if eq .chezmoi.os "windows" }}
-    "claude-acp": {
-      "default_config_options": {
-        "model": {{ $b.default_model | toJson }}
-      },
-      "type": "registry",
-    },
-{{- else }}
     // Claude Code adapter inside the nono sandbox. The launcher refreshes the
     // Bedrock credentials outside it and passes them in; the Bedrock settings come
     // from ~/.claude/settings.json.
@@ -65,10 +61,11 @@
       "args": ["--no-config-file", {{ joinPath .chezmoi.homeDir ".local" "bin" "agent-run.nu" | toJson }}, "dev-frontier", {{ joinPath .chezmoi.homeDir ".local" "bin" "claude-agent-acp" | toJson }}],
       "env": {},
       "default_config_options": {
+{{- /* auto: Claude Code's classifier approves or blocks each action instead of asking. Only here: nono limits files and network. Never on Windows (no nono). */}}
+        "mode": "auto",
         "model": {{ $b.default_model | toJson }}
       },
     },
-{{- end }}
   },
 {{- end }}
 {{- if $poste }}
@@ -76,9 +73,8 @@
     "enterprise_uri": "https://posteitaliane.ghe.com",
   },
 {{- end }}
-{{- if and $poste .nushell_mcp }}
+{{- if $mcpOn }}
   // Nushell MCP server (stdio). mcp.nu keeps config.nu out: stdout is the channel.
-{{- if ne .chezmoi.os "windows" }}
   // `nu --mcp` loads the user and vendor autoload directories even with --config
   // (interactive commands, shell hooks), unlike `nu -c`. --config-home and
   // XDG_DATA_HOME point both at one empty directory (created by agent-run.nu), so
@@ -100,15 +96,6 @@
       "env": { "XDG_DATA_HOME": {{ $mcpHome | toJson }}, "MISE_DATA_DIR": {{ $miseHome | toJson }} },
     },
   },
-{{- else }}
-  "context_servers": {
-    "nushell": {
-      "command": {{ $nuPaths.nu | toJson }},
-      "args": ["--config", {{ $nuPaths.mcp | toJson }}, "--mcp"],
-      "env": {},
-    },
-  },
-{{- end }}
 {{- end }}
   "terminal": {
     "shell": {
@@ -143,6 +130,18 @@
       { "provider": "google", "model": "gemini-3.1-pro-preview", "enable_thinking": true, "effort": "high" },
     ],
     "model_parameters": [],
+{{- /* Zed's own sandbox covers only the native agent's terminal and fetch tools, and Zed asks before a command or a new network host: that confirmation is the guard of this agent, so the default stays "confirm" (never fail closed, never silent). No always_allow patterns, no sandbox_permissions: an "always" approval written by the UI shows in chezmoi diff. */}}
+    "tool_permissions": {
+      "default": "confirm",
+{{- if and $mcpOn (eq .chezmoi.os "darwin") }}
+{{- /* macOS only, same rule as ~/.claude/settings.json: the server runs inside nono (profile dev-tools) and Zed's sandbox does not cover MCP tools, so its three tools are allowed. On Linux nono is not verified yet: no tools entry, the global "confirm" applies. The name is mcp:<context_servers key>:<tool>. */}}
+      "tools": {
+        "mcp:nushell:evaluate": { "default": "allow" },
+        "mcp:nushell:list_commands": { "default": "allow" },
+        "mcp:nushell:command_help": { "default": "allow" },
+      },
+{{- end }}
+    },
   },
   "agent_buffer_font_size": 16,
   "auto_signature_help": true,
@@ -170,8 +169,8 @@
     },
   },
 {{- if $bedrock }}
-  // Native Bedrock provider: chat and inline assist only. Zed does not
-  // enable tools for custom inference profile ARNs; use Claude Agent for edits.
+  // Native Bedrock provider (custom inference profile ARNs): chat, inline assist and
+  // the agent's tools. On Windows it is the only agent.
   "language_models": {
     "bedrock": {
       "authentication_method": "named_profile",

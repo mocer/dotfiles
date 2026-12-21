@@ -288,7 +288,7 @@ def creds-script [...args: string]: nothing -> string {
 # sandbox cannot read ~/.aws. A secret-free config of the same profile name
 # (chezmoi: dot_config/nono/aws-config.tmpl) feeds that profile from the
 # environment (static) or from AGENT_AWS_CREDENTIALS_FILE (renew), so
-# settings.json and claude-acp stay untouched.
+# settings.json stays untouched.
 def --env use-sandbox-aws-config [region: string]: nothing -> nothing {
     let aws_config = ($nu.home-dir | path join ".config" "nono" "aws-config")
     if not ($aws_config | path exists) {
@@ -313,6 +313,32 @@ def --env load-aws-credentials [aws_profile: string]: nothing -> nothing {
     print -e $"agent-run.nu: AWS credentials expire at ($creds.Expiration)"
 }
 
+# Start `agent-creds.nu supervise` detached: no stdin, stdout and stderr appended to
+# <dir>/supervisor.log. Process control goes through agent-guard, never through a
+# shell (bash, dash and zsh differ without a tty). It stays in OUR process group on
+# purpose: a SIGKILL to the group (what Zed sends to an agent) then reaches it too.
+# That is all the group does: if we end normally or become nono through exec, the
+# supervisor keeps running and stops by itself when the agent's pid is gone. (Only the
+# guard that runs the credential helper leaves the group, so that it can stop the helper.)
+# Fallback, the only shell left in production: without ~/.local/bin/agent-guard (not
+# built yet) the supervisor still has to start, so it goes through `sh -c '... &'` as
+# before the guard existed, and the log says so. `chezmoi apply` or `just agent-guard`
+# builds the guard.
+def start-supervisor [dir: string, pid: string, aws_profile: string]: nothing -> nothing {
+    let guard = ($nu.home-dir | path join ".local" "bin" "agent-guard")
+    let log = ($dir | path join "supervisor.log")
+    if ($guard | path exists) {
+        let started = (do { ^$guard --background --stdout $log --stderr $log -- $nu.current-exe --no-config-file $CREDS_SCRIPT supervise $dir $pid $aws_profile } | complete)
+        # Fail closed: without a supervisor the credentials would expire unnoticed.
+        if $started.exit_code != 0 {
+            error make {msg: $"the credential supervisor did not start: ($started.stderr | str trim)"}
+        }
+        return
+    }
+    $"((date now) | format date '%Y-%m-%dT%H:%M:%S%z') agent-guard missing: the supervisor was started through sh, run chezmoi apply\n" | save --append $log
+    ^sh -c 'exec "$0" --no-config-file "$1" supervise "$2" "$3" "$4" </dev/null >>"$2/supervisor.log" 2>&1 &' $nu.current-exe $CREDS_SCRIPT $dir $pid $aws_profile
+}
+
 # Renew mode: the first credentials come from `agent-creds.nu start` (nothing starts
 # when it fails), then a supervisor keeps the file fresh in the background until
 # this process (which becomes the agent through `exec`, same pid) is gone. The
@@ -321,7 +347,7 @@ def --env load-aws-credentials [aws_profile: string]: nothing -> nothing {
 def --env start-credential-renewal [aws_profile: string]: nothing -> string {
     let pid = ($nu.pid | into string)
     let session = (creds-script "start" $aws_profile $pid | from json)
-    ^sh -c 'exec "$0" --no-config-file "$1" supervise "$2" "$3" "$4" </dev/null >>"$2/supervisor.log" 2>&1 &' $nu.current-exe $CREDS_SCRIPT $session.dir $pid $aws_profile
+    start-supervisor $session.dir $pid $aws_profile
     $env.AGENT_AWS_CREDENTIALS_FILE = $session.file
     use-sandbox-aws-config $session.region
     $session.file

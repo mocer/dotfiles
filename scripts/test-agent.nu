@@ -28,7 +28,10 @@ def main [
         return
     }
     let work = (mktemp --directory | path expand)
-    let results = (try { run-all $work $only } catch {|e| rm --recursive --force $work; error make {msg: $e.msg} })
+    # agent-guard starts every background process of the tests (no shell does) and runs
+    # the credential helper: build it once, fail loudly.
+    let guard = (try { build-guard } catch {|e| rm --recursive --force $work; error make {msg: $e.msg} })
+    let results = (try { run-all $work $only $guard } catch {|e| rm --recursive --force $work; error make {msg: $e.msg} })
     chmod-writable $work
     rm --recursive --force $work
 
@@ -48,19 +51,32 @@ def chmod-writable [dir: string]: nothing -> nothing {
     ^chmod -R u+rwx $dir | complete | ignore
 }
 
-def run-all [work: string, only: string]: nothing -> table {
+def run-all [work: string, only: string, guard: string]: nothing -> table {
     let bin = ($work | path join "bin")
     mkdir $bin
     write-stub $bin
 
     mut results = []
     for case in (cases | where {|c| $c.name =~ $only }) {
-        let ctx = (fixture $work $bin $case.name)
+        let ctx = (fixture $work $bin $case.name $guard)
         let outcome = (try { do $case.run $ctx; null } catch {|e| $e.msg })
         reap $ctx
         $results = ($results | append {name: $case.name, ok: ($outcome == null), detail: ($outcome | default "")})
     }
     $results
+}
+
+# Build tools/agent-guard (release, locked); the binary is in the target directory Cargo reports.
+def build-guard []: nothing -> string {
+    let manifest = ($ROOT | path join "tools" "agent-guard" "Cargo.toml")
+    let build = (^cargo build --release --locked --manifest-path $manifest | complete)
+    if $build.exit_code != 0 {
+        error make {msg: $"agent-guard does not build, the credential tests cannot run: ($build.stderr | ansi strip | lines | last 5 | str join ' / ')"}
+    }
+    let target = (^cargo metadata --format-version 1 --no-deps --manifest-path $manifest | from json | get target_directory)
+    let bin = ($target | path join "release" "agent-guard")
+    if not ($bin | path exists) { error make {msg: $"agent-guard built but ($bin) is missing"} }
+    $bin
 }
 
 # chezmoi stub: source-path answers FAKE_SOURCE, verify exits FAKE_VERIFY_EXIT,
@@ -74,13 +90,15 @@ def write-stub [bin: string]: nothing -> nothing {
 # ── Fixture ──────────────────────────────────────────────────────────
 
 # A dotfiles-like repository (one commit on main), a home and the chezmoi stub.
-def fixture [work: string, bin: string, name: string]: nothing -> record {
+def fixture [work: string, bin: string, name: string, guard: string]: nothing -> record {
     let dir = ($work | path join ($name | str replace --all --regex '[^a-zA-Z0-9]+' '-'))
     let source = ($dir | path join "source")
     let home = ($dir | path join "home")
     mkdir $source ($home | path join ".claude")
-    let ctx = {source: ($source | path expand), home: ($home | path expand), bin: $bin, log: ($dir | path join "chezmoi.log")}
+    let ctx = {source: ($source | path expand), home: ($home | path expand), bin: $bin, log: ($dir | path join "chezmoi.log"), guard: $guard}
     "" | save --force $ctx.log
+    mkdir ($ctx.home | path join ".local" "bin")
+    cp $guard ($ctx.home | path join ".local" "bin" "agent-guard")
     g $ctx.source init --quiet --initial-branch main
     g $ctx.source config user.name tester
     g $ctx.source config user.email tester@example.com
@@ -171,8 +189,15 @@ def creds-json [n: int, life: duration]: nothing -> string {
     {Version: 1, AccessKeyId: $"AKIATEST($n)", SecretAccessKey: $"SECRETTEST($n)", SessionToken: $"TOKENTEST($n)", Expiration: $expiration} | to json --raw
 }
 
+# The interpreter line of the fake programs of the tests (stubs): /bin/sh, or the shell
+# in TEST_SH, so that the whole suite can be run under a strict POSIX shell (dash).
+def sh-bang []: string -> string {
+    $in | str replace --regex '^#!/bin/sh' $"#!($env.TEST_SH? | default '/bin/sh')"
+}
+
 # A credential helper stub and ~/.aws/config of the fixture. Each call answers the
-# next response ("FAIL" exits 1, anything else is printed as it is); the last one is
+# next response ("HANG" never answers and records its pid in queue/hang-pid-<call>,
+# "SLOW <response>" answers after 3 s, "FAIL" exits 1, anything else is printed as it is); the last one is
 # repeated. The number of calls is in helper/queue/n.
 def setup-helper [ctx: record, responses: list<string>]: nothing -> nothing {
     let dir = ($ctx.home | path join "helper")
@@ -180,10 +205,30 @@ def setup-helper [ctx: record, responses: list<string>]: nothing -> nothing {
     mkdir $queue ($ctx.home | path join ".aws")
     for r in ($responses | enumerate) { $r.item | save --force ($queue | path join ($r.index + 1 | into string)) }
     $responses | last | save --force ($queue | path join "last")
-    "#!/bin/sh\nq=\"$(dirname \"$0\")/queue\"\nn=$(cat \"$q/n\" 2>/dev/null || echo 0)\nn=$((n+1))\necho $n > \"$q/n\"\nf=\"$q/$n\"\n[ -f \"$f\" ] || f=\"$q/last\"\nif [ \"$(cat \"$f\")\" = FAIL ]; then echo 'synthetic helper failure: refresh token expired' >&2; exit 1; fi\ncat \"$f\"\n"
+    r##'#!/bin/sh
+q="$(dirname "$0")/queue"
+n=$(cat "$q/n" 2>/dev/null || echo 0)
+n=$((n+1))
+echo $n > "$q/n"
+f="$q/$n"
+[ -f "$f" ] || f="$q/last"
+r="$(cat "$f")"
+case "$r" in "SLOW "*) sleep 3; r="${r#SLOW }" ;; esac
+if [ "$r" = HANG ]; then echo $$ > "$q/hang-pid-$n"; exec sleep 61; fi
+if [ "$r" = FAIL ]; then echo 'synthetic helper failure: refresh token expired' >&2; exit 1; fi
+printf '%s\n' "$r"
+'##
+    | sh-bang
     | save --force ($dir | path join "helper.sh")
     ^chmod +x ($dir | path join "helper.sh")
     $"[profile claude-code]\nregion = eu-central-1\ncredential_process = ($dir)/helper.sh\n" | save --force ($ctx.home | path join ".aws" "config")
+}
+
+# Pids of the helper calls that hung (the stub records them), alive or not.
+def hung-pids [ctx: record]: nothing -> list<int> {
+    let queue = ($ctx.home | path join "helper" "queue")
+    if not ($queue | path exists) { return [] }
+    glob ($queue | path join "hang-pid-*") | each {|f| try { open --raw $f | str trim | into int } catch { null } } | compact
 }
 
 def helper-calls [ctx: record]: nothing -> int {
@@ -196,13 +241,22 @@ def run-creds [ctx: record, ...args: string]: nothing -> record {
 }
 
 # Start a command in the background (no stdin, output to <home>/bg.log) and return
-# its pid. `reap` kills what a case left running.
-def spawn-bg [ctx: record, cmd: string]: nothing -> int {
-    let pid = (with-env {HOME: $ctx.home} {
-        ^sh -c $"($cmd) </dev/null >>'($ctx.home)/bg.log' 2>&1 & echo $!" | str trim | into int
-    })
+# its pid. It stays in our process group. Process control goes through agent-guard,
+# never through a shell. `reap` kills what a case left running.
+def --wrapped spawn-bg [ctx: record, ...argv: string]: nothing -> int {
+    let log = ($ctx.home | path join "bg.log")
+    let out = (with-env {HOME: $ctx.home} { do { ^$ctx.guard --background --stdout $log --stderr $log -- ...$argv } | complete })
+    if $out.exit_code != 0 { error make {msg: $"agent-guard --background failed: ($out.stderr | str trim)"} }
+    let pid = ($out.stdout | str trim | into int)
     $"($pid)\n" | save --append ($ctx.home | path join "pids")
     $pid
+}
+
+# Direct children of a process (pgrep -P), as pids.
+def children [pid: int]: nothing -> list<int> {
+    let out = (do { ^pgrep -P ($pid | into string) } | complete)
+    if $out.exit_code != 0 { return [] }
+    $out.stdout | lines | where {|l| $l | is-not-empty } | each {|l| $l | into int }
 }
 
 def reap [ctx: record]: nothing -> nothing {
@@ -226,7 +280,17 @@ def wait-until [what: string, cond: closure, timeout: duration = 15sec]: nothing
 }
 
 # The agent of a test: a process that lives until reaped.
-def fake-agent [ctx: record]: nothing -> int { spawn-bg $ctx "exec sleep 300" }
+def fake-agent [ctx: record]: nothing -> int { spawn-bg $ctx "sleep" "300" }
+
+# Simulate a sleeping machine: freeze the supervisor once its loop runs (it has logged
+# its start and planned a tick), wait <total>, resume it.
+def sleep-supervisor [pid: int, log: string, total: duration]: nothing -> nothing {
+    wait-until "the supervisor loop to run" {|| (try { open --raw $log } catch { "" }) =~ "supervisor started" } 10sec
+    sleep 300ms
+    ^kill -STOP ($pid | into string)
+    sleep $total
+    ^kill -CONT ($pid | into string)
+}
 
 def session-dir [ctx: record, pid: int]: nothing -> string {
     $ctx.home | path join ".local" "state" "agent-creds" ($pid | into string)
@@ -257,9 +321,9 @@ def launcher-fixture [ctx: record]: nothing -> record {
     mkdir $lbin $stubs $repo ($ctx.home | path join ".config" "nono") ($nono_bin | path dirname)
     cp $LAUNCHER ($lbin | path join "agent-run.nu")
     cp $CREDS ($lbin | path join "agent-creds.nu")
-    "#!/bin/sh\necho \"$@\" > \"$FAKE_NONO_LOG\"\nprintf \"%s %s\" \"$$\" \"$TMPDIR\" > \"$FAKE_NONO_LOG.proc\"\nif [ -d \"$CARGO_HOME\" ]; then s=exists; else s=missing; fi\nprintf \"%s %s\" \"$CARGO_HOME\" \"$s\" > \"$FAKE_NONO_LOG.cargo\"\nwhile [ \"$1\" != \"--\" ]; do shift; done\nshift\nexec \"$@\"\n" | save --force $nono_bin
-    "#!/bin/sh\nread l\necho \"got:$l\"\nn=0\nif [ -n \"$AGENT_AWS_CREDENTIALS_FILE\" ]; then\n  cp=\"$(sed -n 's/^credential_process = //p' \"$AWS_CONFIG_FILE\")\"\n  n=$(sh -c \"$cp\" | grep -c AKIATEST)\nfi\necho \"creds-file:$n\"\necho \"static-key:$AWS_ACCESS_KEY_ID\"\n" | save --force ($stubs | path join "agent.sh")
-    "#!/bin/sh\necho \"tmpdir:$TMPDIR\"\n" | save --force ($stubs | path join "tmp.sh")
+    "#!/bin/sh\necho \"$@\" > \"$FAKE_NONO_LOG\"\nprintf \"%s %s\" \"$$\" \"$TMPDIR\" > \"$FAKE_NONO_LOG.proc\"\nif [ -d \"$CARGO_HOME\" ]; then s=exists; else s=missing; fi\nprintf \"%s %s\" \"$CARGO_HOME\" \"$s\" > \"$FAKE_NONO_LOG.cargo\"\nwhile [ \"$1\" != \"--\" ]; do shift; done\nshift\nexec \"$@\"\n" | sh-bang | save --force $nono_bin
+    "#!/bin/sh\nread l\necho \"got:$l\"\nn=0\nif [ -n \"$AGENT_AWS_CREDENTIALS_FILE\" ]; then\n  cp=\"$(sed -n 's/^credential_process = //p' \"$AWS_CONFIG_FILE\")\"\n  n=$(sh -c \"$cp\" | grep -c AKIATEST)\nfi\necho \"creds-file:$n\"\necho \"static-key:$AWS_ACCESS_KEY_ID\"\n" | sh-bang | save --force ($stubs | path join "agent.sh")
+    "#!/bin/sh\necho \"tmpdir:$TMPDIR\"\n" | sh-bang | save --force ($stubs | path join "tmp.sh")
     ^chmod +x $nono_bin ($stubs | path join "agent.sh") ($stubs | path join "tmp.sh")
     let line = (open --raw $AWS_CONFIG_TMPL | lines | where {|l| $l starts-with "credential_process = " } | first)
     $"[profile claude-code]\nregion = eu-central-1\n($line)\n" | save --force ($ctx.home | path join ".config" "nono" "aws-config")
@@ -288,7 +352,7 @@ def run-launcher [ctx: record, l: record, profile: string, --env-extra: record =
 
 # A pid that belonged to a process that has ended.
 def dead-pid [ctx: record]: nothing -> int {
-    let pid = (spawn-bg $ctx "exec true")
+    let pid = (spawn-bg $ctx "true")
     wait-until "the short process to end" {|| not (alive $pid) } 5sec
     $pid
 }
@@ -298,7 +362,7 @@ def dead-pid [ctx: record]: nothing -> int {
 def run-clean [ctx: record, --ps: string = "", --apply, --caches]: nothing -> record {
     let bin = ($ctx.home | path join "psbin")
     mkdir $bin
-    $"#!/bin/sh\n($ps)\n" | save --force ($bin | path join "ps")
+    $"#!/bin/sh\n($ps)\n" | sh-bang | save --force ($bin | path join "ps")
     ^chmod +x ($bin | path join "ps")
     let flag = ([(if $apply { "--apply" }) (if $caches { "--caches" })] | compact | str join " ")
     with-env {HOME: $ctx.home, PATH: $"($bin):/usr/bin:/bin"} {
@@ -341,14 +405,14 @@ def caches-fixture [ctx: record]: nothing -> record {
     }
     mkdir ($ctx.home | path join ".local" "bin")
     let stub = ($ctx.home | path join ".local" "bin" "sccache")
-    "#!/bin/sh\necho \"$SCCACHE_SERVER_PORT $*\" >> \"$HOME/sccache.calls\"\n" | save --force $stub
+    "#!/bin/sh\necho \"$SCCACHE_SERVER_PORT $*\" >> \"$HOME/sccache.calls\"\n" | sh-bang | save --force $stub
     ^chmod +x $stub
     {agent: $agent, yours: $yours, calls: ($ctx.home | path join "sccache.calls")}
 }
 
 def start-supervisor [ctx: record, pid: int, ...flags: string]: nothing -> int {
     let dir = (session-dir $ctx $pid)
-    spawn-bg $ctx $"exec '($nu.current-exe)' --no-config-file '($CREDS)' supervise '($dir)' ($pid) claude-code ($flags | str join ' ')"
+    spawn-bg $ctx $nu.current-exe --no-config-file $CREDS supervise $dir ($pid | into string) claude-code ...$flags
 }
 
 # ── Cases ────────────────────────────────────────────────────────────
@@ -491,20 +555,209 @@ def cases []: nothing -> list<record> {
             expect ($before =~ 'AKIATEST1') "fixture"
         }}
         {name: "creds C6: retries are bounded: the supervisor gives up and leaves no credentials", run: {|ctx|
-            setup-helper $ctx [(creds-json 1 6sec) "FAIL"]
+            # Failures before the expiry never stop the supervisor: it gives up only
+            # after the expiry (+ grace) and `--attempts` failed renewals since then.
+            setup-helper $ctx [(creds-json 1 3sec) "FAIL"]
             let agent = (fake-agent $ctx)
             expect ((run-creds $ctx start claude-code ($agent | into string)).exit_code == 0) "start failed"
-            let sup = (start-supervisor $ctx $agent "--lead" "5sec" "--step" "50ms" "--backoff" "100ms" "--attempts" "3")
+            let sup = (start-supervisor $ctx $agent "--lead" "5sec" "--step" "50ms" "--backoff" "100ms" "--attempts" "3" "--grace" "0sec")
             wait-until "the supervisor to stop" {|| not (alive $sup) } 15sec
-            expect ((helper-calls $ctx) == 4) $"helper called ((helper-calls $ctx)) times, expected 1 start + 3 attempts"
+            # 1 start, the failures before the 3 s expiry (backoff 100 ms, 200 ms, then 300 ms),
+            # 3 after it: bounded from both sides.
+            let calls = (helper-calls $ctx)
+            expect ($calls >= 4 and $calls <= 25) $"helper called ($calls) times, expected 4 to 25"
             expect (not (session-dir $ctx $agent | path exists)) "credentials were left behind"
             # The reason survives the directory, without a credential, and status shows it.
             let kept = ($ctx.home | path join ".local" "state" "agent-creds" "last-failure.log")
             expect ($kept | path exists) "the log of the failure was not kept"
-            expect ((open --raw $kept) =~ "gave up after 3") "the reason is not in the kept log"
+            expect ((open --raw $kept) =~ "gave up after 3 attempts since the expiry") "the reason is not in the kept log"
             let s = (run-creds $ctx status)
             expect ($s.stderr =~ "last failure" and $s.stderr =~ "refresh token expired") $"status does not show it: ($s.stderr)"
             expect (not (((open --raw $kept) + $s.stderr) =~ "AKIATEST|SECRETTEST|TOKENTEST")) "a credential in the failure log"
+        }}
+        {name: "creds C10: after a simulated sleep past expiry + grace the supervisor renews at the first tick", run: {|ctx|
+            setup-helper $ctx [(creds-json 1 3sec) (creds-json 2 1hr)]
+            let agent = (fake-agent $ctx)
+            expect ((run-creds $ctx start claude-code ($agent | into string)).exit_code == 0) "start failed"
+            let sup = (start-supervisor $ctx $agent "--lead" "1sec" "--step" "100ms" "--grace" "1sec")
+            sleep-supervisor $sup (session-dir $ctx $agent | path join "supervisor.log") 6sec
+            wait-until "the new credentials after the wake" {|| (current-key $ctx $agent) == "AKIATEST2" } 5sec
+            expect (alive $sup) "the supervisor stopped instead of renewing"
+            expect ((helper-calls $ctx) == 2) $"helper called ((helper-calls $ctx)) times"
+            let log = (open --raw (session-dir $ctx $agent | path join "supervisor.log"))
+            expect (($log | lines | where {|l| $l =~ 'expired .* ago .*renewing now' } | length) == 1) $"the expired line is not there exactly once: ($log)"
+            expect ($log =~ 'machine asleep') "a real suspension is not called a sleep"
+            expect ($log =~ "renewed, new credentials expire") "no renewed line"
+            expect (not ($log =~ "AKIATEST|SECRETTEST|TOKENTEST")) "a credential in the log"
+        }}
+        {name: "creds C11: after a simulated sleep, a failing helper is retried a bounded number of times, then the supervisor gives up", run: {|ctx|
+            setup-helper $ctx [(creds-json 1 3sec) "FAIL"]
+            let agent = (fake-agent $ctx)
+            expect ((run-creds $ctx start claude-code ($agent | into string)).exit_code == 0) "start failed"
+            let sup = (start-supervisor $ctx $agent "--lead" "1sec" "--step" "100ms" "--grace" "1sec" "--backoff" "100ms" "--attempts" "3")
+            sleep-supervisor $sup (session-dir $ctx $agent | path join "supervisor.log") 6sec
+            wait-until "the supervisor to give up" {|| not (alive $sup) } 10sec
+            expect ((helper-calls $ctx) == 4) $"helper called ((helper-calls $ctx)) times, expected 1 start + 3 attempts"
+            expect (not (session-dir $ctx $agent | path exists)) "credentials were left behind"
+            let kept = ($ctx.home | path join ".local" "state" "agent-creds" "last-failure.log")
+            let text = (open --raw $kept)
+            expect ($text =~ "gave up after 3 attempts since the expiry") $"the attempts are not named: ($text)"
+            expect ($text =~ "refresh token expired") "the helper's message is not in the log"
+            expect ($text =~ 'expired .* ago \(machine asleep\?\)') "no expired line saying the machine slept"
+            expect (not ($text =~ "AKIATEST|SECRETTEST|TOKENTEST")) "a credential in the failure log"
+        }}
+        {name: "creds C12b: after a simulated sleep, a helper that keeps returning the expired cached credentials is bounded too", run: {|ctx|
+            setup-helper $ctx [(creds-json 1 3sec) (creds-json 9 (-1min))]
+            let agent = (fake-agent $ctx)
+            expect ((run-creds $ctx start claude-code ($agent | into string)).exit_code == 0) "start failed"
+            let sup = (start-supervisor $ctx $agent "--lead" "1sec" "--step" "100ms" "--grace" "1sec" "--backoff" "100ms" "--attempts" "3")
+            sleep-supervisor $sup (session-dir $ctx $agent | path join "supervisor.log") 6sec
+            wait-until "the supervisor to give up" {|| not (alive $sup) } 10sec
+            expect ((helper-calls $ctx) == 4) $"helper called ((helper-calls $ctx)) times, expected 1 start + 3 attempts"
+            expect (not (session-dir $ctx $agent | path exists)) "credentials were left behind"
+            let text = (open --raw ($ctx.home | path join ".local" "state" "agent-creds" "last-failure.log"))
+            expect ($text =~ "gave up after 3 attempts since the expiry" and $text =~ "already expired") $"reason: ($text)"
+            expect (not ($text =~ "AKIATEST|SECRETTEST|TOKENTEST")) "a credential in the failure log"
+        }}
+        {name: "creds C13: a helper that never answers is stopped after --helper-timeout, counted as a failed attempt, and bounded", run: {|ctx|
+            setup-helper $ctx [(creds-json 1 3sec) "HANG"]
+            let agent = (fake-agent $ctx)
+            expect ((run-creds $ctx start claude-code ($agent | into string)).exit_code == 0) "start failed"
+            let sup = (start-supervisor $ctx $agent "--lead" "5sec" "--step" "50ms" "--backoff" "100ms" "--attempts" "2" "--grace" "0sec" "--helper-timeout" "500ms")
+            wait-until "the supervisor to give up" {|| not (alive $sup) } 25sec
+            let text = (open --raw ($ctx.home | path join ".local" "state" "agent-creds" "last-failure.log"))
+            expect ((helper-calls $ctx) >= 3) $"helper called ((helper-calls $ctx)) times: ($text)"
+            expect ($text =~ "did not answer within") $"the timeout is not in the log: ($text)"
+            expect ($text =~ "gave up after 2 attempts since the expiry") $"reason: ($text)"
+            expect (not (session-dir $ctx $agent | path exists)) "credentials were left behind"
+            let hung = (hung-pids $ctx)
+            expect (($hung | length) >= 3) $"the helper did not hang as planned: ($hung)"
+            for p in $hung { wait-until $"the hung helper ($p) to be gone" {|| not (alive $p) } 5sec }
+        }}
+        {name: "creds C14: the agent dies while the helper hangs: the helper is stopped, the supervisor ends, no failure is logged", run: {|ctx|
+            setup-helper $ctx [(creds-json 1 1hr) "HANG"]
+            let agent = (fake-agent $ctx)
+            expect ((run-creds $ctx start claude-code ($agent | into string)).exit_code == 0) "start failed"
+            # Lead longer than the validity: the first tick calls the helper.
+            let sup = (start-supervisor $ctx $agent "--lead" "2hr" "--step" "50ms" "--helper-timeout" "0sec")
+            wait-until "the helper to hang" {|| (hung-pids $ctx | is-not-empty) } 10sec
+            let hung = (hung-pids $ctx)
+            let log = (session-dir $ctx $agent | path join "supervisor.log")
+            ^kill -9 ($agent | into string)
+            mut seen = ""
+            let end = ((date now) + 10sec)
+            while (alive $sup) and (date now) < $end {
+                let now_text = (try { open --raw $log } catch { "" })
+                if $now_text != "" { $seen = $now_text }
+                sleep 10ms
+            }
+            expect (not (alive $sup)) "the supervisor did not end with the agent"
+            expect (not ($seen =~ "renewal failed")) $"a failure was logged: ($seen)"
+            expect (not ($ctx.home | path join ".local" "state" "agent-creds" "last-failure.log" | path exists)) "the supervisor gave up instead of ending with the agent"
+            for p in $hung { wait-until $"the hung helper ($p) to be gone" {|| not (alive $p) } 5sec }
+        }}
+        {name: "creds C15: without agent-guard one warning is logged and renewal still works", run: {|ctx|
+            rm ($ctx.home | path join ".local" "bin" "agent-guard")
+            setup-helper $ctx [(creds-json 1 3sec) (creds-json 2 1hr)]
+            let agent = (fake-agent $ctx)
+            expect ((run-creds $ctx start claude-code ($agent | into string)).exit_code == 0) "start failed"
+            let sup = (start-supervisor $ctx $agent "--lead" "2sec" "--step" "100ms")
+            wait-until "the new credentials" {|| (current-key $ctx $agent) == "AKIATEST2" } 8sec
+            expect (alive $sup) "the supervisor stopped"
+            let log = (open --raw (session-dir $ctx $agent | path join "supervisor.log"))
+            expect (($log | lines | where {|l| $l =~ "agent-guard missing" } | length) == 1) $"expected one warning: ($log)"
+        }}
+        {name: "creds C16: an expiry that passes during a slow successful call is not a sleep", run: {|ctx|
+            setup-helper $ctx [(creds-json 1 2sec) $"SLOW (creds-json 2 1hr)"]
+            let agent = (fake-agent $ctx)
+            expect ((run-creds $ctx start claude-code ($agent | into string)).exit_code == 0) "start failed"
+            start-supervisor $ctx $agent "--lead" "1sec" "--step" "100ms" | ignore
+            wait-until "the new credentials" {|| (current-key $ctx $agent) == "AKIATEST2" } 10sec
+            let log = (open --raw (session-dir $ctx $agent | path join "supervisor.log"))
+            expect (not ($log =~ "machine asleep")) $"a slow call was taken for a sleep: ($log)"
+        }}
+        {name: "creds C17: a slow failing call across the expiry counts as an attempt since the expiry and is not a sleep", run: {|ctx|
+            setup-helper $ctx [(creds-json 1 2sec) "SLOW FAIL" (creds-json 3 1hr)]
+            let agent = (fake-agent $ctx)
+            expect ((run-creds $ctx start claude-code ($agent | into string)).exit_code == 0) "start failed"
+            start-supervisor $ctx $agent "--lead" "1sec" "--step" "100ms" "--backoff" "100ms" | ignore
+            wait-until "the third credentials" {|| (current-key $ctx $agent) == "AKIATEST3" } 12sec
+            let log = (open --raw (session-dir $ctx $agent | path join "supervisor.log"))
+            expect ($log =~ 'renewal failed \(attempt 1/6 since the expiry\)') $"the call that ended after the expiry is not an attempt since it: ($log)"
+            expect ($log =~ 'credentials expired .* ago, renewing now') $"no expired line: ($log)"
+            expect (not ($log =~ "machine asleep")) $"a slow call was taken for a sleep: ($log)"
+        }}
+        {name: "creds C18: SIGKILL to the supervisor's process group (as Zed ends an agent) does not leave the helper running", run: {|ctx|
+            setup-helper $ctx [(creds-json 1 1hr) "HANG"]
+            let agent = (fake-agent $ctx)
+            expect ((run-creds $ctx start claude-code ($agent | into string)).exit_code == 0) "start failed"
+            # agent-guard as the launcher: the supervisor leads a process group of its own,
+            # as under Zed. A Nushell script is the live parent of that guard (a guard whose
+            # parent is already gone refuses to start the program) and stays out of the group.
+            let dir = (session-dir $ctx $agent)
+            let launcher = ($ctx.home | path join "launch.nu")
+            "def --wrapped main [guard: string, ...args: string] { ^$guard -- ...$args }\n" | save --force $launcher
+            let outer = (spawn-bg $ctx $nu.current-exe --no-config-file $launcher $ctx.guard $nu.current-exe --no-config-file $CREDS supervise $dir ($agent | into string) claude-code "--lead" "2hr" "--step" "50ms" "--helper-timeout" "0sec")
+            wait-until "the supervisor to start" {|| (children $outer | each {|g| children $g } | flatten | is-not-empty) } 10sec
+            let sup = (children $outer | each {|g| children $g } | flatten | first)
+            wait-until "the helper to hang" {|| (hung-pids $ctx | is-not-empty) } 10sec
+            let hung = (hung-pids $ctx)
+            # The guard of the helper left the supervisor's group at startup: only the
+            # supervisor dies here (the outer guard's exit code does not matter).
+            ^kill -KILL -- $"-($sup)"
+            wait-until "the supervisor to die" {|| not (alive $sup) } 5sec
+            for p in $hung { wait-until $"the hung helper ($p) to be stopped by the guard" {|| not (alive $p) } 10sec }
+        }}
+        {name: "creds C19: the launcher starts the supervisor through agent-guard; without the binary it falls back to sh and logs it", run: {|ctx|
+            setup-helper $ctx [(creds-json 1 1hr)]
+            let l = (launcher-fixture $ctx)
+            # An agent that lives a moment and shows the supervisor's log.
+            "#!/bin/sh\nsleep 1\ncat \"$HOME\"/.local/state/agent-creds/*/supervisor.log\n" | sh-bang | save --force ($l.stubs | path join "log.sh")
+            ^chmod +x ($l.stubs | path join "log.sh")
+            let renew = {AGENT_RUN_CREDENTIALS: "renew"}
+            let gone = {|| not ($ctx.home | path join ".local" "state" "agent-creds" | path exists) or ((ls ($ctx.home | path join ".local" "state" "agent-creds") | length) == 0) }
+            let r = (run-launcher $ctx $l "dev-frontier" --env-extra $renew --agent "log.sh")
+            expect ($r.exit_code == 0) $"the launcher failed: ($r.stderr)"
+            expect ($r.stdout =~ "supervisor started for agent") $"the supervisor did not start: ($r.stdout)"
+            expect (not ($r.stdout =~ "agent-guard missing")) $"a warning with the guard present: ($r.stdout)"
+            wait-until "the supervisor to stop with the agent" $gone 20sec
+            rm ($ctx.home | path join ".local" "bin" "agent-guard")
+            let r2 = (run-launcher $ctx $l "dev-frontier" --env-extra $renew --agent "log.sh")
+            expect ($r2.exit_code == 0) $"the launcher failed without the guard: ($r2.stderr)"
+            expect ($r2.stdout =~ "started through sh") $"the fallback is not logged: ($r2.stdout)"
+            expect ($r2.stdout =~ "supervisor started for agent") $"the fallback supervisor did not start: ($r2.stdout)"
+            wait-until "the fallback supervisor to stop with the agent" $gone 20sec
+        }}
+        {name: "process control: no shell starts, groups or signals anything; the only shell in production is the documented fallback of agent-run.nu", run: {|ctx|
+            let production = [
+                "dot_local/bin/executable_agent-creds.nu"
+                "dot_local/bin/executable_agent-run.nu"
+                "scripts/agent-guard.nu"
+                "scripts/agent-guard-source.nu"
+                "scripts/doctor.nu"
+                ".chezmoiscripts/run_onchange_after_15-agent-guard.nu.tmpl"
+            ]
+            let tests = ["scripts/test-agent.nu" "scripts/test-nono-tmp.nu" "tools/agent-guard/tests/guard.rs"]
+            # Job control, bash with -c and session helpers behave differently under bash, dash and zsh
+            # without a tty. The patterns do not match their own text.
+            let forbidden = ['set\s+-m\b' 'bash\s+-c' 'sets[i]d']
+            for file in ($production ++ $tests) {
+                let text = (open --raw ($ROOT | path join $file))
+                for pattern in $forbidden {
+                    expect (not ($text =~ $pattern)) $"($file) matches /($pattern)/: process control through a shell"
+                }
+            }
+            # A shell started from Nushell code (comments left out): none, except the fallback.
+            let shells = {|file|
+                open --raw ($ROOT | path join $file) | lines
+                | where {|l| not ($l | str trim | str starts-with "#") }
+                | where {|l| $l =~ '\^(sh|bash|zsh|dash)\b|\b(sh|bash|zsh|dash) -c' }
+            }
+            for file in $production {
+                let hits = (do $shells $file)
+                let allowed = (if ($file | str ends-with "executable_agent-run.nu") { 1 } else { 0 })
+                expect (($hits | length) == $allowed) $"($file): ($hits | length) shell start\(s\), expected ($allowed): ($hits | str join ' | ')"
+            }
         }}
         {name: "creds C8: the supervisor stops, and removes the credentials, when the agent ends", run: {|ctx|
             setup-helper $ctx [(creds-json 1 1hr)]
@@ -564,12 +817,12 @@ def cases []: nothing -> list<record> {
             setup-helper $ctx [(creds-json 1 1hr)]
             let l = (launcher-fixture $ctx)
             # A nono on PATH must not stand in for the link.
-            "#!/bin/sh\ntouch \"$FAKE_NONO_LOG.path\"\n" | save --force ($l.stubs | path join "nono")
+            "#!/bin/sh\ntouch \"$FAKE_NONO_LOG.path\"\n" | sh-bang | save --force ($l.stubs | path join "nono")
             ^chmod +x ($l.stubs | path join "nono")
             rm $l.nono_bin
             for state in ["missing" "not executable"] {
                 if $state == "not executable" {
-                    "#!/bin/sh\nexit 0\n" | save --force $l.nono_bin
+                    "#!/bin/sh\nexit 0\n" | sh-bang | save --force $l.nono_bin
                     ^chmod -x $l.nono_bin
                 }
                 let r = (run-launcher $ctx $l "dev-frontier")
@@ -1024,7 +1277,7 @@ def cases []: nothing -> list<record> {
         {name: "audit: existing checks (hooks, Git config, tool files, MCP servers) are kept", run: {|ctx|
             mark $ctx
             mkdir ($ctx.source | path join ".git" "hooks")
-            "#!/bin/sh\n" | save --force ($ctx.source | path join ".git" "hooks" "pre-commit")
+            "#!/bin/sh\n" | sh-bang | save --force ($ctx.source | path join ".git" "hooks" "pre-commit")
             g $ctx.source config alias.x "!id"
             mkdir ($ctx.source | path join ".zed")
             "{}" | save --force ($ctx.source | path join ".zed" "settings.json")

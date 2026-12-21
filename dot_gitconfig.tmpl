@@ -1,9 +1,14 @@
+{{- $role := includeTemplate "role" . -}}
+{{- $id := includeTemplate "identity" . | fromJson -}}
+{{- $git := $id.git -}}
+{{- $key := get $git "signing_key" -}}
 # This is Git's per-user configuration file.
 # This is also the fallback to ghr failures 
 [user]
-	name = Mocer Andari
-	email = mocer.andari@gmail.com
-	signingkey = ~/.ssh/id_ed25519_developer.pub
+	name = {{ $git.name }}
+	email = {{ $git.email }}
+{{- if $key }}
+	signingkey = ~/.ssh/id_signing.pub
 
 # Force Git to use SSH instead of GPG for signing
 [gpg]
@@ -21,6 +26,7 @@
 # Enable automatic signing for every commit
 [commit]
 	gpgsign = true
+{{- end }}
 
 # Global gitignore for machine and user-specific artifacts
 [core]
