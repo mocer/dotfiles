@@ -26,6 +26,10 @@ check-mcp:
 test-mcp-render:
     nu scripts/test-mcp-render.nu
 
+# Render .chezmoiignore and .chezmoiremove per OS and profile and check where agent-run.nu and agent-creds.nu are deployed (needs only chezmoi).
+test-agent-scope:
+    nu scripts/test-agent-scope.nu
+
 # Upgrade tools (Nushell is held), sync the bumped mise config back, refresh generated state.
 upgrade:
     nu scripts/upgrade.nu

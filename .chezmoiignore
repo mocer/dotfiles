@@ -23,6 +23,7 @@ claude-code-with-bedrock
 {{ if not $poste -}}
 .config/nono/profiles/dev-frontier.json
 .config/nono/aws-config
+.local/bin/agent-creds.nu
 {{ end -}}
 {{ if not (has "mobile" .profiles) -}}
 .config/mise/conf.d/mobile.toml
@@ -91,6 +92,8 @@ AppData
 .config/gh
 .config/mpv
 .config/nono
+.local/bin/agent-run.nu
+.local/bin/agent-creds.nu
 {{ end -}}
 
 # Repository-only files

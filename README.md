@@ -217,7 +217,8 @@ Same path on every OS:
 | ---------------------------- | -------------------------------------------------------- |
 | `~/.config/mise/`            | tool versions: `config.toml` (bootstrap) and `conf.d/*.toml` (one file per function) |
 | `~/.config/nono/profiles/`   | nono sandbox profiles `dev-base`, `dev-tools`, `dev-local`, `dev-frontier` (macOS, Linux; `dev-frontier` profile `poste` only) |
-| `~/.local/bin/agent-run.nu`  | launcher that runs an agent inside a nono profile        |
+| `~/.local/bin/agent-run.nu`  | launcher that runs an agent inside a nono profile (macOS, Linux) |
+| `~/.local/bin/agent-creds.nu` | credential helper of the launcher for `dev-frontier` (macOS, Linux; profile `poste` only) |
 | `~/.local/bin/agent-guard`   | process-group guard the credential supervisor runs the helper through (built from `tools/agent-guard`; macOS, Linux) |
 | `~/.config/nono/aws-config`  | secret-free AWS config for the sandboxed Claude (macOS, Linux; profile `poste` only) |
 | `~/.cargo/config.toml`       | sccache wrapper (stable link), shared `target-dir`, optional `jobs`, `SCCACHE_*` env |
@@ -862,7 +863,7 @@ Zed rewrites its settings file when settings change from the UI: run
 ├── AppData/Roaming/            # Windows targets (include the shared templates)
 ├── Library/Application Support/# macOS Nushell target
 ├── dot_config/                 # ~/.config: mise, nono, nushell, alacritty, zed, helix, gh, mpv, git, atuin, starship
-├── dot_local/bin/              # ~/.local/bin: agent-run.nu (nono launcher), agent-creds.nu
+├── dot_local/bin/              # ~/.local/bin: agent-run.nu (nono launcher; macOS, Linux), agent-creds.nu (macOS, Linux, profile poste)
 ├── tools/                      # sources built by a run_onchange script (agent-guard, a Rust crate; not deployed)
 ├── dot_cargo/                  # ~/.cargo/config.toml
 ├── dot_aws/, dot_claude/       # profile poste (dot_claude: settings, CLAUDE.md, skills/nushell-local)
