@@ -1,6 +1,2 @@
 # Targets that moved or were removed from the source: chezmoi does not delete them by itself.
 .config/mise/conf.d/cargo.toml
-{{- if eq .chezmoi.os "windows" }}
-# The Nushell MCP server is never on Windows: mcp.nu is no longer deployed there.
-AppData/Roaming/nushell/mcp.nu
-{{- end }}

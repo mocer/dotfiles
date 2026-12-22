@@ -4,15 +4,16 @@
   One place computes it; readers never use the raw key `nushell_mcp`.
     macOS, Linux  on by default (the server runs inside nono); `nushell_mcp = false`
                   under [data] in chezmoi.toml turns it off.
-    Windows       never on: there is no nono, so the agent would get an unsandboxed
-                  shell. A `nushell_mcp = true` there is ignored; `just doctor` says so.
+    Windows       off by default; `nushell_mcp = true` under [data] turns it on. There is
+                  no nono: the server then runs with the user's privileges, unsandboxed,
+                  and Zed asks before every `evaluate` (see .chezmoitemplates/zed/settings.json).
   There is deliberately no default in .chezmoidata.toml: a key that always exists would
   make "unset" and "false" the same. A headless node has no Zed, nothing reads this there.
 */ -}}
-{{- if eq .chezmoi.os "windows" -}}
-false
-{{- else if hasKey . "nushell_mcp" -}}
+{{- if hasKey . "nushell_mcp" -}}
 {{ .nushell_mcp }}
+{{- else if eq .chezmoi.os "windows" -}}
+false
 {{- else -}}
 true
 {{- end -}}

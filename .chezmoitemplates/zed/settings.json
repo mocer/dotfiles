@@ -9,10 +9,12 @@
   native Bedrock provider. Bedrock blocks are rendered only when all ARNs exist.
 
   With the Nushell MCP server on (.chezmoitemplates/nushell-mcp: macOS and Linux by
-  default, never on Windows) the agent also gets it (context_servers: stdio,
-  command/args/env at the top level of the entry). It starts through agent-run.nu
-  (nono profile dev-tools: dev-base with the network blocked), so it runs inside the
-  kernel sandbox.
+  default, Windows only with nushell_mcp = true) the agent also gets it
+  (context_servers: stdio, command/args/env at the top level of the entry). On macOS
+  and Linux it starts through agent-run.nu (nono profile dev-tools: dev-base with the
+  network blocked), so it runs inside the kernel sandbox. On Windows it starts
+  directly, with the user's privileges and NO sandbox (Zed's sandbox does not cover
+  MCP servers): `evaluate` is `confirm`, which is an authorization prompt, not isolation.
 
   Which Claude entry on which OS (agent_servers):
   - macOS, Linux: only "Claude (nono)" (type "custom"): the Claude Code adapter
@@ -20,8 +22,8 @@
     github:agentclientprotocol/claude-agent-acp (stable link in ~/.local/bin, same
     version as the registry entry of claude-acp). There is no claude-acp entry here:
     it would run Claude Code without sandbox.
-  - Windows: no Claude entry and no MCP server. There is no nono, so Claude Code
-    would run unsandboxed; Windows uses Zed's own agent on the native Bedrock
+  - Windows: no Claude entry (the MCP server is opt-in, see above). There is no nono,
+    so Claude Code would run unsandboxed; Windows uses Zed's own agent on the native Bedrock
     provider (language_models.bedrock and agent.default_model below: the same ARNs,
     region and profile, default model sonnet).
 
@@ -39,6 +41,10 @@
 {{- $nuPaths := includeTemplate "nu-paths" . | fromJson -}}
 {{- $mcpHome := joinPath .chezmoi.homeDir ".cache" "agent-tmp" "nu-mcp" -}}
 {{- $miseHome := joinPath .chezmoi.homeDir ".local" "share" "mise" -}}
+{{- /* Windows: the native mise data directory, from the home directory and not from LOCALAPPDATA (Zed's sandbox redirects that into an AppContainer profile). */ -}}
+{{- if eq .chezmoi.os "windows" -}}
+{{-   $miseHome = joinPath .chezmoi.homeDir "AppData" "Local" "mise" -}}
+{{- end -}}
 {{- $bedrock := and $poste (get $b "opus_arn") (get $b "sonnet_arn") (get $b "haiku_arn") -}}
 {{- /* The Nushell MCP server is rendered (context_servers.nushell below, and its tool rule in agent.tool_permissions). */ -}}
 {{- $mcpOn := and $poste (eq (includeTemplate "nushell-mcp" .) "true") -}}
@@ -91,8 +97,15 @@
   // fails closed.
   "context_servers": {
     "nushell": {
+{{- if eq .chezmoi.os "windows" }}
+      // Windows: Nushell directly, no launcher and no nono. NOT sandboxed: it runs with
+      // the user's privileges (see the header). Nushell creates the empty --config-home.
+      "command": {{ $nuPaths.nu | toJson }},
+      "args": ["--config", {{ $nuPaths.mcp | toJson }}, "--config-home", {{ $mcpHome | toJson }}, "--mcp"],
+{{- else }}
       "command": {{ $nuPaths.nu | toJson }},
       "args": ["--no-config-file", {{ joinPath .chezmoi.homeDir ".local" "bin" "agent-run.nu" | toJson }}, "dev-tools", {{ $nuPaths.nu | toJson }}, "--config", {{ $nuPaths.mcp | toJson }}, "--config-home", {{ $mcpHome | toJson }}, "--mcp"],
+{{- end }}
       "env": { "XDG_DATA_HOME": {{ $mcpHome | toJson }}, "MISE_DATA_DIR": {{ $miseHome | toJson }} },
     },
   },
@@ -101,6 +114,13 @@
     "shell": {
       "program": {{ $nuPaths.nu | toJson }},
     },
+{{- if eq .chezmoi.os "windows" }}
+    // Zed's sandbox for the agent terminal runs with LOCALAPPDATA pointing into an
+    // AppContainer profile directory, so mise looks for its data there, finds no
+    // tool and tries to install all of them (access denied). Pin the real data
+    // directory, the same one the shims use outside the sandbox.
+    "env": { "MISE_DATA_DIR": {{ joinPath (env "LOCALAPPDATA") "mise" | toJson }} },
+{{- end }}
   },
   "outline_panel": {
     "dock": "left",
@@ -116,6 +136,7 @@
     "default_model": {
       "provider": "amazon-bedrock",
       "model": {{ $b.sonnet_arn | toJson }},
+      "effort": "medium",
       "enable_thinking": true,
     },
 {{- end }}
@@ -137,6 +158,13 @@
 {{- /* macOS only, same rule as ~/.claude/settings.json: the server runs inside nono (profile dev-tools) and Zed's sandbox does not cover MCP tools, so its three tools are allowed. On Linux nono is not verified yet: no tools entry, the global "confirm" applies. The name is mcp:<context_servers key>:<tool>. */}}
       "tools": {
         "mcp:nushell:evaluate": { "default": "allow" },
+        "mcp:nushell:list_commands": { "default": "allow" },
+        "mcp:nushell:command_help": { "default": "allow" },
+      },
+{{- else if and $mcpOn (eq .chezmoi.os "windows") }}
+{{- /* Windows: no sandbox for the server, so evaluate (arbitrary code with the user's privileges) asks every time; the two read-only metadata tools are allowed. Not always_allow. */}}
+      "tools": {
+        "mcp:nushell:evaluate": { "default": "confirm" },
         "mcp:nushell:list_commands": { "default": "allow" },
         "mcp:nushell:command_help": { "default": "allow" },
       },

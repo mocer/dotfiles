@@ -122,7 +122,7 @@ Machine-local overrides go under `[data]` in `~/.config/chezmoi/chezmoi.toml` (s
 cargo_jobs = 8               # default: Cargo's own choice
 sccache_cache_size = "20G"   # default: 50G
 ghr_root = "~/Repos"         # default: ~/Repos
-nushell_mcp = false          # default: true on macOS and Linux, never on Windows; Nushell MCP server for the agent in Zed (profile poste)
+nushell_mcp = false          # default: true on macOS and Linux, false on Windows (opt-in, unsandboxed); Nushell MCP server for the agent in Zed (profile poste)
 local_llm_port = 8080        # default: 8080; the only port the nono profile dev-local allows (mlxcel serve)
 locale = "en_US.UTF-8"       # default: empty, the system locale stays
 welcome_msg = "Hello"        # default: a neutral greeting
@@ -160,7 +160,8 @@ Maintenance recipes (run from the source directory, through Nushell):
 | Recipe                    | What it does                                            |
 | ------------------------- | ------------------------------------------------------- |
 | `just doctor`             | verify tools, links, and the pinned Nushell version     |
-| `just check-mcp`          | fail when the Nushell MCP server exposes more than the agent-safe module (macOS, Linux; run in a repository under the repositories root) |
+| `just check-mcp`          | fail when the Nushell MCP server exposes more than the agent-safe module (macOS, Linux: run in a repository under the repositories root; Windows, with `nushell_mcp = true`: also checks errors, background jobs and exit) |
+| `just test-mcp-render`    | render the Zed settings and `mcp.nu` for every OS and `nushell_mcp` setting and check the MCP entry, arguments, Mise directory and permissions (needs only chezmoi) |
 | `just refresh-links`      | refresh the stable `~/.local/bin` links                 |
 | `just agent-guard`        | build `tools/agent-guard` and install `~/.local/bin/agent-guard` (what script 15 does; macOS, Linux) |
 | `just nushell-init`       | regenerate the Nushell vendor autoload files            |
@@ -329,14 +330,17 @@ and fails on anything else, including stderr output of an autoload file and a
 mise shim tool (`just --version`) that does not run inside the server; `just
 doctor` runs it. The MCP server is on by default on macOS and Linux
 (`.chezmoitemplates/nushell-mcp`; `nushell_mcp = false` under `[data]` turns it off) and
-adds `context_servers.nushell` to the Zed settings (profile `poste`). It is never on on
-Windows: there is no nono, so the agent would get an unsandboxed shell. A
-`nushell_mcp = true` there is ignored and `just doctor` warns about it. On macOS and Linux `mcp.nu` refuses to start outside a nono sandbox
+adds `context_servers.nushell` to the Zed settings (profile `poste`). On Windows it is
+off by default and opt-in with `nushell_mcp = true`: there is no nono, so the server
+starts directly (`nu.exe --config mcp.nu --config-home ... --mcp`), with the user's
+privileges and **no sandbox** (Zed's sandbox does not cover MCP servers). `evaluate` is
+`confirm` there (an authorization prompt, not isolation), `list_commands` and
+`command_help` are `allow`. On macOS and Linux `mcp.nu` refuses to start outside a nono sandbox
 (`NONO_CAP_FILE` set and the home directory not listable, the launcher's own
-test): it prints one line to stderr and exits 1, nothing on stdout. Windows has no
-nono and no guard, so the server is never configured there. Claude's permission for `mcp__nushell__evaluate`: allowed
+test): it prints one line to stderr and exits 1, nothing on stdout. On Windows the
+guard is not rendered (nothing to check against). Claude's permission for `mcp__nushell__evaluate`: allowed
 without a prompt on macOS (kernel boundary plus this guard), asked on Linux (the
-sandbox is not verified there yet) and on Windows (no sandbox).
+sandbox is not verified there yet); Claude Code has no Windows entry.
 
 ### Agent toolkit (profile `poste`)
 
@@ -346,7 +350,7 @@ you get depends on the OS:
 | OS            | Entry            | Runs                                                   |
 | ------------- | ---------------- | ------------------------------------------------------ |
 | macOS, Linux  | `Claude (nono)`  | the adapter inside nono, profile `dev-frontier`; no `claude-acp` entry (it would run unsandboxed) |
-| Windows       | none             | no Claude Code in Zed (there is no nono): Zed's own agent on the native Bedrock provider, same ARNs, region and profile; no MCP server |
+| Windows       | none             | no Claude Code in Zed (there is no nono): Zed's own agent on the native Bedrock provider, same ARNs, region and profile; the Nushell MCP server only with `nushell_mcp = true` (unsandboxed, `evaluate` asks) |
 
 Two sandboxes exist, on purpose, for two different agents:
 
@@ -382,7 +386,7 @@ Rules of use for the native agent (the escape hatch for web research and the lik
   `Bash` in `ask` (not `deny`, which cannot be approved), so Bash stays available as
   an escape hatch that always asks (verified in auto mode: the confirmation card
   appears). On Linux `evaluate` asks too (the sandbox is not
-  verified there yet). Windows has neither the server nor the rule.
+  verified there yet). Claude Code has no Windows entry, so this rule does not apply there.
 - `CLAUDE.md` also has a short section telling the agent it runs in a kernel
   sandbox: a denial is expected and reported, never worked around, and the
   Nushell MCP tool is the preferred way to explore structured data.
