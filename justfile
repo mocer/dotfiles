@@ -18,9 +18,13 @@ nushell-init:
 doctor:
     nu scripts/doctor.nu
 
-# Fail when the Nushell MCP server exposes more than the agent-safe module (macOS, Linux; run in a repository under the repositories root).
+# Fail when the Nushell MCP server exposes more than the agent-safe module (macOS, Linux: run in a repository under the repositories root; Windows: opt-in server, also tests errors, background jobs and exit).
 check-mcp:
     nu scripts/check-mcp.nu
+
+# Render the Zed settings and mcp.nu for every OS and nushell_mcp setting and check the MCP entry (needs only chezmoi).
+test-mcp-render:
+    nu scripts/test-mcp-render.nu
 
 # Upgrade tools (Nushell is held), sync the bumped mise config back, refresh generated state.
 upgrade:

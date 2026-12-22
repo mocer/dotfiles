@@ -104,12 +104,16 @@ def main [--skip-activation] {
     # the interactive autoload unless isolated). Only when the guarded mcp.nu, the
     # launcher and nono are all deployed; the check starts the real server.
     let mcp_nu = ($nu.default-config-dir | path join "mcp.nu")
-    if $node or $windows {
+    if $node {
         $results = ($results | append (not-applicable "Nushell MCP server" $na_reason))
-        # An explicit nushell_mcp = true is ignored on Windows (no nono: an unsandboxed shell
-        # for the agent): say so, a setting that does nothing must not be silent.
-        if $windows and ($data | get -o nushell_mcp | default false) == true {
-            $results = ($results | append {ok: true, warn: true, label: "nushell_mcp = true in chezmoi.toml is ignored on Windows (no nono: the agent would get an unsandboxed shell): remove it with chezmoi edit-config", hint: ""})
+    } else if $windows {
+        # Opt-in on Windows (nushell_mcp = true): no nono there, so the check starts the server
+        # directly. Without the opt-in nothing is configured and there is nothing to verify.
+        if ($data | get -o nushell_mcp | default false) == true {
+            let mcp_check = (do { ^nu scripts/check-mcp.nu --deployed } | complete)
+            $results = ($results | append (check ($mcp_check.exit_code == 0) "Nushell MCP server (Windows, opt-in, unsandboxed) exposes only agent-safe commands" "just check-mcp"))
+        } else {
+            $results = ($results | append (not-applicable "Nushell MCP server" "Windows without nushell_mcp = true"))
         }
     } else if ($mcp_nu | path exists) and ($nu.home-dir | path join ".local" "bin" "nono" | path exists) and ($nu.home-dir | path join ".local" "bin" "agent-run.nu" | path exists) {
         let mcp_check = (do { ^nu scripts/check-mcp.nu } | complete)
