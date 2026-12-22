@@ -47,6 +47,9 @@
 {{- end -}}
 {{- $bedrock := and $poste (get $b "opus_arn") (get $b "sonnet_arn") (get $b "haiku_arn") -}}
 {{- /* The Nushell MCP server is rendered (context_servers.nushell below, and its tool rule in agent.tool_permissions). */ -}}
+{{- /* Gated by poste on purpose: poste currently provides the only model provider (Bedrock) and its
+       authentication, so the gate stands for "a usable agent provider is configured".
+       Replace it with a provider-based condition when a non-employer provider is added. */ -}}
 {{- $mcpOn := and $poste (eq (includeTemplate "nushell-mcp" .) "true") -}}
 // Zed settings — managed by chezmoi: edit .chezmoitemplates/zed/settings.json.
 //
@@ -119,7 +122,7 @@
     // AppContainer profile directory, so mise looks for its data there, finds no
     // tool and tries to install all of them (access denied). Pin the real data
     // directory, the same one the shims use outside the sandbox.
-    "env": { "MISE_DATA_DIR": {{ joinPath (env "LOCALAPPDATA") "mise" | toJson }} },
+    "env": { "MISE_DATA_DIR": {{ $miseHome | toJson }} },
 {{- end }}
   },
   "outline_panel": {

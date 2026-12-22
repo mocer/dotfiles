@@ -7,7 +7,13 @@
 # Color schemes are cloned by .chezmoiexternal.toml.tmpl.
 
 [env]
+{{- if eq .chezmoi.os "windows" }}
+# Windows: the less shipped with Git has no "alacritty" terminfo entry, so it
+# warns "terminal is not fully functional". xterm-256color is understood there.
+TERM = "xterm-256color"
+{{- else }}
 TERM = "alacritty"
+{{- end }}
 COLORTERM = "truecolor"
 
 [general]
@@ -48,4 +54,3 @@ opacity = 0.9
 decorations = "Buttonless"
 blur = true
 {{- end }}
-

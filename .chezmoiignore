@@ -54,6 +54,8 @@ claude-code-with-bedrock
 .config/mpv
 .config/gh
 .config/nushell/mcp.nu
+AppData/Roaming/nushell/mcp.nu
+Library/Application Support/nushell/mcp.nu
 .config/nushell/modules
 .cargo
 .zprofile

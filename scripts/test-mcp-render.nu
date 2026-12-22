@@ -10,12 +10,32 @@
 
 const SOURCE = path self | path dirname | path dirname
 
+# Every deployment target of the mcp.nu template, and the one OS where a client manages it.
+const MCP_TARGETS = [
+    {path: ".config/nushell/mcp.nu", os: "linux"}
+    {path: "AppData/Roaming/nushell/mcp.nu", os: "windows"}
+    {path: "Library/Application Support/nushell/mcp.nu", os: "darwin"}
+]
+
 def main []: nothing -> nothing {
     mut failures = []
+
+    # The list above must be every mcp.nu target in the source tree (a new one needs a rule).
+    let found = (do { cd $SOURCE; glob "**/mcp.nu.tmpl" --exclude ["**/.git/**"] } | each {|f| $f | path relative-to $SOURCE | str replace --all '\' '/' | target-name } | sort)
+    if $found != ($MCP_TARGETS | get path | sort) { $failures = ($failures | append $"mcp.nu targets in the source: ($found), the test knows ($MCP_TARGETS | get path)") }
+
     for os in ["windows" "darwin" "linux"] {
         # Deployment scope: the AppData tree (mcp.nu included) is a target on Windows only.
-        let ignored = (render-ignore $os | lines | where {|l| $l == "AppData" } | is-not-empty)
+        let ignored = (render-ignore $os "client" | lines | where {|l| $l == "AppData" } | is-not-empty)
         if $ignored == ($os == "windows") { $failures = ($failures | append $"($os): AppData is (if $ignored { 'ignored' } else { 'managed' }), so AppData/Roaming/nushell/mcp.nu has the wrong scope") }
+
+        # A client manages exactly the target of its own OS; a node (a headless machine with no agent) none.
+        for role in ["client" "node"] {
+            let rules = (render-ignore $os $role)
+            let managed = ($MCP_TARGETS | get path | where {|t| not (is-ignored $rules $t) })
+            let want = if $role == "client" { $MCP_TARGETS | where os == $os | get path } else { [] }
+            if $managed != $want { $failures = ($failures | append $"($os), role ($role): mcp.nu targets not ignored: ($managed), expected ($want)") }
+        }
         for setting in [null false true] {
             let label = $"($os), nushell_mcp = ($setting | default 'unset')"
             let on = if $setting == null { $os != "windows" } else { $setting }
@@ -24,6 +44,20 @@ def main []: nothing -> nothing {
             let tools = ($settings | get -o agent.tool_permissions.tools | default {})
             let args = ($server | get -o args | default [])
             let text = ($server | to json --raw)
+
+            # The agent terminal's mise data directory (Windows only): the real one, built from the
+            # home directory. render redirects LOCALAPPDATA like Zed's sandbox does, so a value
+            # derived from it would contain Packages.
+            let terminal_mise = ($settings | get -o terminal.env.MISE_DATA_DIR)
+            if $os == "windows" {
+                if $terminal_mise == null { $failures = ($failures | append $"($label): terminal.env.MISE_DATA_DIR missing") } else {
+                    if not ($terminal_mise | str replace --all '\' '/' | str ends-with "AppData/Local/mise") { $failures = ($failures | append $"($label): terminal.env.MISE_DATA_DIR: ($terminal_mise)") }
+                    if $terminal_mise =~ 'Packages' { $failures = ($failures | append $"($label): terminal.env.MISE_DATA_DIR comes from the sandbox: ($terminal_mise)") }
+                    if $server != null and $terminal_mise != ($server | get -o env.MISE_DATA_DIR) { $failures = ($failures | append $"($label): terminal.env.MISE_DATA_DIR ($terminal_mise) differs from the MCP entry's") }
+                }
+            } else if ($settings | get -o terminal.env) != null {
+                $failures = ($failures | append $"($label): terminal.env must be Windows only")
+            }
 
             if $on != ($server != null) { $failures = ($failures | append $"($label): server entry presence is wrong") }
             if not $on {
@@ -75,27 +109,49 @@ def main []: nothing -> nothing {
         $failures | each {|f| print -e $"test-mcp-render: FAIL ($f)" }
         exit 1
     }
-    print -e "test-mcp-render: ok (3 OS x 3 settings, AppData scope)"
+    print -e "test-mcp-render: ok (3 OS x 3 settings, AppData scope, mcp.nu targets x 2 roles, terminal MISE_DATA_DIR)"
 }
 
 # Render a named template with .chezmoi.os replaced. The real machine data supplies
 # the rest (profile poste and the Bedrock ARNs are needed for the Zed settings).
 def render [os: string, setting: any, name: string]: nothing -> string {
-    let wrapper = $'{{ $d := deepCopy . }}{{ $_ := set $d.chezmoi "os" "($os)" }}{{ template "($name)" $d }}'
+    # "unset" must really be unset: a machine that has nushell_mcp in its own data would otherwise leak it in.
+    let unset = if $setting == null { '{{ $_ := unset $d "nushell_mcp" }}' } else { "" }
+    let wrapper = $'{{ $d := deepCopy . }}($unset){{ $_ := set $d.chezmoi "os" "($os)" }}{{ template "($name)" $d }}'
     let override = if $setting == null { [] } else { [--override-data ({nushell_mcp: $setting} | to json --raw)] }
-    let r = ($wrapper | ^chezmoi execute-template --source $SOURCE ...$override | complete)
+    # LOCALAPPDATA is what Zed's sandbox redirects into an AppContainer profile directory.
+    let sandboxed = 'C:\Users\sandbox\AppData\Local\Packages\sandbox.0000\AC'
+    let r = (with-env {LOCALAPPDATA: $sandboxed} { $wrapper | ^chezmoi execute-template --source $SOURCE ...$override | complete })
     if $r.exit_code != 0 { error make {msg: $"test-mcp-render: chezmoi failed for ($name) ($os): ($r.stderr)"} }
     $r.stdout
 }
 
 # Render .chezmoiignore with .chezmoi.os replaced: the file is a template, and the
-# `with` makes its own references to `.` see the overridden data.
-def render-ignore [os: string]: nothing -> string {
-    let body = (open --raw ($SOURCE | path join ".chezmoiignore"))
+# `with` makes its own references to `.` see the overridden data. The role is not a data
+# override: the validation behind `includeTemplate "role"` rejects role node outside
+# Linux (and with the poste profile), so the `$role :=` line is replaced by a constant.
+# Everything that reads `$role` afterwards is the real file.
+def render-ignore [os: string, role: string]: nothing -> string {
+    let line = '{{- $role := includeTemplate "role" . -}}'
+    let source = (open --raw ($SOURCE | path join ".chezmoiignore"))
+    if not ($source | str contains $line) { error make {msg: "test-mcp-render: the $role line of .chezmoiignore changed"} }
+    let body = ($source | str replace $line $'{{- $role := "($role)" -}}')
     let wrapper = $'{{ $d := deepCopy . }}{{ $_ := set $d.chezmoi "os" "($os)" }}{{ with $d }}($body){{ end }}'
     let r = ($wrapper | ^chezmoi execute-template --source $SOURCE | complete)
-    if $r.exit_code != 0 { error make {msg: $"test-mcp-render: chezmoi failed for .chezmoiignore ($os): ($r.stderr)"} }
+    if $r.exit_code != 0 { error make {msg: $"test-mcp-render: chezmoi failed for .chezmoiignore ($os) ($role): ($r.stderr)"} }
     $r.stdout
+}
+
+# Whether a target path is ignored: a rule that is the path itself or one of its parent
+# directories (the only kind of rule that concerns these targets).
+def is-ignored [rules: string, path: string]: nothing -> bool {
+    $rules | lines | where {|l| $l != "" and not ($l starts-with "#") }
+    | any {|rule| $path == $rule or ($path | str starts-with $"($rule)/") }
+}
+
+# The target path of a source file: `dot_` becomes `.` and `.tmpl` goes.
+def target-name []: string -> string {
+    $in | str replace --regex '\.tmpl$' '' | split row "/" | each {|c| $c | str replace --regex '^dot_' '.' } | str join "/"
 }
 
 # The Zed settings are JSON with comments and trailing commas; keep it simple: drop
